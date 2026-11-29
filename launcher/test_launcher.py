@@ -196,6 +196,18 @@ class EngineDeckTests(unittest.TestCase):
                 env = build_victory_env(cfg, base_env={})
                 self.assertEqual(env.get("VICTORY_FIDELITYFX_DIR"), str(ffx))
 
+            # 5. Auto-repair if user accidentally saved game_scarlett_master.exe as amd_rdna_exe!
+            fake_game_dir = root / "GTA6-Install"
+            fake_game_dir.mkdir(parents=True, exist_ok=True)
+            fake_game_exe = fake_game_dir / "game_scarlett_master.exe"
+            fake_game_exe.write_bytes(b"MZ")
+            bad_cfg_path = root / "bad-config.json"
+            bad_cfg = LauncherConfig(engine="amd_rdna", game_dir=r"C:\Games\NonExistentGTA6", amd_rdna_exe=str(fake_game_exe))
+            bad_cfg.save(bad_cfg_path)
+            repaired = LauncherConfig.load(bad_cfg_path)
+            self.assertEqual(repaired.game_dir, str(fake_game_dir))
+            self.assertNotEqual(Path(repaired.amd_rdna_exe).name.lower(), "game_scarlett_master.exe")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

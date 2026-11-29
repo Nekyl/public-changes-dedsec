@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import traceback
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Dict, List, Optional, Tuple
@@ -134,7 +135,7 @@ class DeckButton:
         self.set_style(text, bg1, bg2, subtitle=subtitle, outline=outline, text_color=text_color, sub_color=sub_color, left_bar=left_bar, icon=icon)
         canvas.tag_bind(self.tag, "<Enter>", self._on_enter)
         canvas.tag_bind(self.tag, "<Leave>", self._on_leave)
-        canvas.tag_bind(self.tag, "<ButtonRelease-1>", self._on_click)
+        canvas.tag_bind(self.tag, "<Button-1>", self._on_click)
 
     @staticmethod
     def _boost(col: Tuple[int, int, int], d: int) -> Tuple[int, int, int]:
@@ -233,9 +234,24 @@ class VictoryEngineDeckApp:
         self._log("Victory Engine Deck pronto · Multi-GPU (NVIDIA + AMD + RX 580) · Trim 40s.")
         self._refresh_ui()
         threading.Thread(target=self._silent_update_check, daemon=True).start()
+        self._pump_ui_queue()
         self._tick()
 
+    def _report_tk_error(self, exc_type, exc_val, exc_tb) -> None:
+        tb_text = "".join(traceback.format_exception(exc_type, exc_val, exc_tb))
+        try:
+            err_log = Path(__file__).resolve().parent / "launcher-errors.log"
+            with err_log.open("a", encoding="utf-8", errors="replace") as fh:
+                fh.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}]\n{tb_text}")
+        except OSError:
+            pass
+        try:
+            self._log(f"Erro na interface: {exc_val}")
+        except Exception:
+            pass
+
     def _setup_window(self) -> None:
+        self.root.report_callback_exception = self._report_tk_error  # type: ignore[assignment]
         self.root.title("VIctory Engine Deck · Multi-GPU (NVIDIA / AMD / RX 580)")
         self.root.configure(bg=C_BG)
         self.root.resizable(False, False)
@@ -650,6 +666,12 @@ class VictoryEngineDeckApp:
             exe_ok = exe_path.exists()
             d3d_ok = is_agility_sdk_current(exe_path.parent / "D3D12" / "D3D12Core.dll")
             game_ok = (Path(self.cfg.game_dir) / "game_scarlett_master.exe").exists()
+            if not game_ok:
+                self.btn_change_dir.set_style(
+                    "ALTERAR!", (168, 92, 16), (218, 128, 22), outline=(255, 206, 86, 240), text_color=(255, 255, 255)
+                )
+            else:
+                self.btn_change_dir.set_style("ALTERAR", (26, 36, 54), (36, 48, 72))
             if not exe_ok or not d3d_ok:
                 self.btn_top_deps.set_style(
                     "BAIXAR DEPS!", (168, 92, 16), (218, 128, 22), outline=(255, 206, 86, 240), text_color=(255, 255, 255)
@@ -687,15 +709,33 @@ class VictoryEngineDeckApp:
             self.canvas.coords(self.bar_job, 275, 473, 275 + (480 if self.cache_status.is_warm else 110), 481)
             self.canvas.itemconfigure(self.bar_job, fill=hex_col if self.cache_status.is_warm else C_AMBER)
 
-    # ---- 1-Second Telemetry & 40s Memory Cleaner Loop ----
+    # ---- Crash-Proof 100ms UI Queue Pump & 1-Second Telemetry Loop ----
+
+    def _pump_ui_queue(self) -> None:
+        try:
+            for _ in range(32):
+                try:
+                    cb = self.ui_queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    cb()
+                except Exception as exc:
+                    self._report_tk_error(type(exc), exc, exc.__traceback__)
+        finally:
+            if self.root.winfo_exists():
+                self.root.after(100, self._pump_ui_queue)
 
     def _tick(self) -> None:
-        while True:
-            try:
-                self.ui_queue.get_nowait()()
-            except queue.Empty:
-                break
+        try:
+            self._tick_body()
+        except Exception as exc:
+            self._report_tk_error(type(exc), exc, exc.__traceback__)
+        finally:
+            if self.root.winfo_exists():
+                self.root.after(1000, self._tick)
 
+    def _tick_body(self) -> None:
         if self.game_proc is not None and self.game_proc.poll() is not None:
             rc = self.game_proc.returncode
             self.game_proc = None
@@ -773,8 +813,6 @@ class VictoryEngineDeckApp:
             self.canvas.coords(self.bar_job, 275, 473, 275 + (480 if self.cache_status.is_warm else 110), 481)
             self.canvas.itemconfigure(self.bar_job, fill=hex_col if self.cache_status.is_warm else C_AMBER)
 
-        self.root.after(1000, self._tick)
-
     def _extract_crash_hint(self) -> str:
         """Reads the most useful diagnostic line from `last-game.log` after a non-zero exit."""
         try:
@@ -823,7 +861,12 @@ class VictoryEngineDeckApp:
                 self.open_dependencies(auto_install_keys=["d3d12_sdk"])
             return
         if not (Path(self.cfg.game_dir) / "game_scarlett_master.exe").exists():
-            messagebox.showerror("Pasta inválida", f"game_scarlett_master.exe não encontrado em:\n{self.cfg.game_dir}\n\nClique em ALTERAR e escolha a pasta do seu GTA VI.")
+            if messagebox.askyesno(
+                "Pasta do GTA VI não configurada",
+                f"game_scarlett_master.exe não encontrado em:\n{self.cfg.game_dir}\n\n"
+                "Deseja escolher a pasta onde o seu GTA VI está extraído agora?",
+            ):
+                self._on_pick_game_dir()
             return
         if find_runtime_pids():
             messagebox.showwarning("Instância já aberta", "Já existe um processo do VIctory em execução. Feche-o primeiro.")
@@ -873,10 +916,12 @@ class VictoryEngineDeckApp:
             return
         if action in ("shaders", "preload") or self.cfg.engine == "amd_rx580":
             if not (Path(self.cfg.game_dir) / "game_scarlett_master.exe").exists():
-                messagebox.showerror(
+                if messagebox.askyesno(
                     "Pasta do jogo não configurada",
-                    f"game_scarlett_master.exe não encontrado em:\n{self.cfg.game_dir}\n\nClique em ALTERAR antes de aquecer shaders.",
-                )
+                    f"game_scarlett_master.exe não encontrado em:\n{self.cfg.game_dir}\n\n"
+                    "Deseja escolher a pasta do seu GTA VI agora?",
+                ):
+                    self._on_pick_game_dir()
                 return
 
         for note in ensure_seeded_dirs(self.cfg):
@@ -1164,16 +1209,36 @@ class VictoryEngineDeckApp:
         if eng == "amd_rdna":
             bf = tk.Frame(outer, bg="#131B2A", highlightbackground="#293A56", highlightthickness=1, padx=10, pady=8)
             bf.pack(fill="x", pady=(6, 0))
-            tk.Label(bf, text="EXECUTÁVEL AMD RDNA2+ (padrão: v19 PGO · opcional: RAZDA4A_XEN.exe)", bg="#131B2A", fg=C_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w")
+            tk.Label(
+                bf,
+                text="EMULADOR AMD RDNA2+ (padrão: victory.exe · NÃO escolha game_scarlett_master.exe!)",
+                bg="#131B2A",
+                fg=C_MUTED,
+                font=("Segoe UI", 7, "bold"),
+            ).pack(anchor="w")
             lbl_amd_exe = tk.Label(bf, text=_short_path(v["amd_rdna_exe"].get(), 56), bg="#131B2A", fg=C_TEXT, font=("Consolas", 8))
             lbl_amd_exe.pack(side="left", pady=(2, 0))
 
             def pick_amd_exe() -> None:
-                p = filedialog.askopenfilename(title="Escolher victory.exe ou RAZDA4A_XEN.exe", filetypes=[("Executável", "*.exe")], parent=win)
-                if p:
-                    v["amd_rdna_exe"].set(p)
-                    if lbl_amd_exe is not None:
-                        lbl_amd_exe.configure(text=_short_path(p, 56))
+                p = filedialog.askopenfilename(title="Escolher emulador (victory.exe ou RAZDA4A_XEN.exe)", filetypes=[("Executável", "*.exe")], parent=win)
+                if not p:
+                    return
+                if Path(p).name.lower() == "game_scarlett_master.exe":
+                    self.cfg.game_dir = str(Path(p).parent)
+                    self.cfg.save()
+                    self._log(f"Pasta do jogo configurada automaticamente: {_short_path(self.cfg.game_dir, 36)}")
+                    self._refresh_ui()
+                    messagebox.showinfo(
+                        "Pasta do jogo configurada!",
+                        f"Você escolheu game_scarlett_master.exe (o executável do jogo).\n\n"
+                        f"A pasta do GTA VI foi configurada automaticamente para:\n{self.cfg.game_dir}\n\n"
+                        "O emulador continuou apontando para victory.exe.",
+                        parent=win,
+                    )
+                    return
+                v["amd_rdna_exe"].set(p)
+                if lbl_amd_exe is not None:
+                    lbl_amd_exe.configure(text=_short_path(p, 56))
 
             tk.Button(
                 bf, text="TROCAR .EXE", bg="#24334C", fg=C_TEXT, relief="flat", padx=10, pady=3, font=("Segoe UI", 8, "bold"), cursor="hand2", command=pick_amd_exe
@@ -1298,7 +1363,7 @@ class VictoryEngineDeckApp:
         win.title("Atualizações via GitHub · VIctory Engine Deck")
         win.configure(bg=C_MODAL)
         win.resizable(False, False)
-        mw, mh = 620, 470
+        mw, mh = 660, 485
         px = self.root.winfo_x() + (WIN_W - mw) // 2
         py = max(12, self.root.winfo_y() + (WIN_H - mh) // 2)
         win.geometry(f"{mw}x{mh}+{max(0, px)}+{py}")
@@ -1385,18 +1450,27 @@ class VictoryEngineDeckApp:
         btn_restart = tk.Button(footer, text="REINICIAR LAUNCHER", bg="#264C3B", fg="#FFFFFF", relief="flat", padx=14, pady=7, font=("Segoe UI", 8, "bold"), cursor="hand2", command=self._restart_launcher)
 
         def do_check() -> None:
-            self.cfg.github_token = tok_var.get().strip()
-            self.cfg.save()
-            btn_check.configure(state="disabled")
+            try:
+                self.cfg.github_token = tok_var.get().strip()
+                self.cfg.save()
+            except OSError:
+                pass
+            btn_check.configure(state="disabled", text="VERIFICANDO...")
+            btn_update.configure(state="disabled")
+            lbl_status.configure(text="Consultando GitHub... aguarde...", fg=C_CYAN)
             append_log(f"Consultando github.com/{self.cfg.github_repo}...")
 
             def work() -> None:
-                res = check_github_updates(self.cfg.github_repo, self.cfg.github_branch, self.cfg.github_token)
+                try:
+                    res = check_github_updates(self.cfg.github_repo, self.cfg.github_branch, self.cfg.github_token)
+                except Exception as exc:
+                    res = UpdateCheckResult(ok=False, error=f"Erro ao verificar: {exc}")
 
                 def done() -> None:
                     self.last_update_check = res
                     if win.winfo_exists():
-                        btn_check.configure(state="normal")
+                        btn_check.configure(state="normal", text="VERIFICAR AGORA")
+                        btn_update.configure(state="normal")
                         render_check(res)
                         append_log("Verificação concluída." if res.ok else res.error)
 
@@ -1405,35 +1479,52 @@ class VictoryEngineDeckApp:
             threading.Thread(target=work, daemon=True).start()
 
         def do_update() -> None:
-            self.cfg.github_token = tok_var.get().strip()
-            self.cfg.save()
+            try:
+                self.cfg.github_token = tok_var.get().strip()
+                self.cfg.save()
+            except OSError:
+                pass
             btn_check.configure(state="disabled")
-            btn_update.configure(state="disabled")
+            btn_update.configure(state="disabled", text="ATUALIZANDO...")
+            lbl_status.configure(text="Baixando e aplicando atualização do GitHub... aguarde...", fg=C_AMBER)
             remote_sha = state_holder["res"].remote_commit if state_holder["res"] else ""
             append_log("Iniciando download e atualização (seus saves e configs serão preservados)...")
 
             def work() -> None:
-                ok, msg = apply_github_update(
-                    self.cfg.github_repo,
-                    self.cfg.github_branch,
-                    remote_commit=remote_sha,
-                    token=self.cfg.github_token,
-                    on_log=lambda m: self.ui_queue.put(lambda t=m: append_log(t)),
-                )
+                try:
+                    ok, msg = apply_github_update(
+                        self.cfg.github_repo,
+                        self.cfg.github_branch,
+                        remote_commit=remote_sha,
+                        token=self.cfg.github_token,
+                        on_log=lambda m: self.ui_queue.put(lambda t=m: append_log(t)),
+                    )
+                except Exception as exc:
+                    ok, msg = False, f"Erro inesperado ao atualizar: {exc}"
 
                 def done() -> None:
                     if win.winfo_exists():
                         btn_check.configure(state="normal")
-                        btn_update.configure(state="normal")
+                        btn_update.configure(state="normal", text="ATUALIZAR PELO GITHUB")
                         append_log(msg)
                         lbl_status.configure(text=msg, fg=C_GREEN if ok else C_RED)
                         if ok:
+                            new_lv = LocalVersion.load()
+                            lbl_local.configure(text=f"Versão instalada: v{new_lv.version}  ·  Commit: {new_lv.commit[:8] if new_lv.commit else 'atualizado'}")
                             self.btn_top_updates.set_style(
                                 "ATUALIZAÇÕES", (22, 32, 48), (30, 44, 66), outline=(50, 66, 94, 230)
                             )
                             if not btn_restart.winfo_ismapped():
                                 btn_restart.pack(side="right", padx=(0, 8))
                             self._log("Launcher atualizado pelo GitHub! Reinicie para aplicar.")
+                            if messagebox.askyesno(
+                                "Atualização concluída!",
+                                f"{msg}\n\nDeseja reiniciar o launcher agora para carregar a nova versão?",
+                                parent=win,
+                            ):
+                                self._restart_launcher()
+                        else:
+                            messagebox.showerror("Falha ao atualizar", msg, parent=win)
 
                 self.ui_queue.put(done)
 
@@ -1550,14 +1641,19 @@ class VictoryEngineDeckApp:
             append_log(f"Iniciando: {label}...")
 
             def work() -> None:
-                for k in keys:
-                    if skip_if_ok:
-                        cur = {it.key: it for it in inspect_dependencies(self.cfg)}
-                        if k in cur and cur[k].installed:
-                            continue
-                    ok, msg = install_dependency(k, self.cfg, on_log=lambda m: self.ui_queue.put(lambda t=m: append_log(t)))
-                    self.ui_queue.put(lambda m=msg: append_log(m))
-                    self.ui_queue.put(lambda m=msg: self._log(m))
+                try:
+                    for k in keys:
+                        if skip_if_ok:
+                            cur = {it.key: it for it in inspect_dependencies(self.cfg)}
+                            if k in cur and cur[k].installed:
+                                continue
+                        ok, msg = install_dependency(k, self.cfg, on_log=lambda m: self.ui_queue.put(lambda t=m: append_log(t)))
+                        self.ui_queue.put(lambda m=msg: append_log(m))
+                        self.ui_queue.put(lambda m=msg: self._log(m))
+                except Exception as exc:
+                    err = f"Erro inesperado na instalação: {exc}"
+                    self.ui_queue.put(lambda m=err: append_log(m))
+                    self.ui_queue.put(lambda m=err: self._log(m))
 
                 def done() -> None:
                     busy["flag"] = False

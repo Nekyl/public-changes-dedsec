@@ -331,6 +331,25 @@ class LauncherConfig:
             cfg.warm_jobs = max(1, min(12, int(cfg.warm_jobs)))
             cfg.shader_jobs = max(1, min(16, int(cfg.shader_jobs)))
             cfg.rx580_mip_drop = max(0, min(3, int(cfg.rx580_mip_drop)))
+            # Auto-repair if user accidentally picked game_scarlett_master.exe as the emulator .exe!
+            repaired = False
+            for attr, fallback_exe in (
+                ("victory_exe", str(DEFAULT_NVIDIA_EXE)),
+                ("amd_rdna_exe", str(DEFAULT_NVIDIA_EXE)),
+                ("rx580_exe", str(DEFAULT_RX580_EXE)),
+            ):
+                val = str(getattr(cfg, attr, ""))
+                if Path(val).name.lower() == "game_scarlett_master.exe":
+                    game_parent = Path(val).parent
+                    if not (Path(cfg.game_dir) / "game_scarlett_master.exe").exists() and game_parent.exists():
+                        cfg.game_dir = str(game_parent)
+                    setattr(cfg, attr, fallback_exe)
+                    repaired = True
+            if repaired:
+                try:
+                    cfg.save(path)
+                except OSError:
+                    pass
             return cfg
         except Exception:
             return cls()

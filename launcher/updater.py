@@ -6,15 +6,18 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, Optional, Tuple
 
 DEFAULT_REPO = "luiksksk/public-changes-dedsec"
 DEFAULT_BRANCH = "main"
@@ -27,6 +30,7 @@ PRESERVE_NAMES = {
     "launcher-v2-config.json",
     "launcher-v19-config.json",
     "last-game.log",
+    "launcher-errors.log",
     ".backup-update",
     "__pycache__",
 }
@@ -155,6 +159,40 @@ def _check_via_git(repo: str, branch: str, local: LocalVersion) -> Optional[Upda
         return None
 
 
+def _check_via_atom(repo: str, branch: str, local: LocalVersion) -> Optional[UpdateCheckResult]:
+    """Rate-limit-free fallback using GitHub's public Atom commit feed (no API quota, no Git needed)."""
+    try:
+        url = f"https://github.com/{repo}/commits/{branch}.atom"
+        req = urllib.request.Request(url, headers={"User-Agent": "VIctory-Engine-Deck-Updater/2.1"})
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        root = ET.fromstring(raw)
+        ns = {"a": "http://www.w3.org/2005/Atom"}
+        entry = root.find("a:entry", ns)
+        if entry is None:
+            return None
+        eid = (entry.findtext("a:id", "", ns) or "").strip()
+        sha = eid.rsplit("/", 1)[-1].strip()
+        if len(sha) < 7:
+            return None
+        title = (entry.findtext("a:title", "", ns) or "").strip().splitlines()[0]
+        upd = (entry.findtext("a:updated", "", ns) or "")[:19].replace("T", " ")
+        author = (entry.findtext("a:author/a:name", "", ns) or repo.split("/")[0]).strip()
+        has_new = bool(sha) and (not local.commit or not sha.startswith(local.commit[:8]))
+        return UpdateCheckResult(
+            ok=True,
+            update_available=has_new,
+            local_version=local.version,
+            local_commit=local.commit,
+            remote_commit=sha,
+            remote_message=title,
+            remote_date=upd,
+            remote_author=author,
+        )
+    except Exception:
+        return None
+
+
 def check_github_updates(
     repo: str = DEFAULT_REPO,
     branch: str = DEFAULT_BRANCH,
@@ -193,10 +231,20 @@ def check_github_updates(
             release_tag=rel_tag,
         )
     except urllib.error.HTTPError as exc:
-        if exc.code in (403, 404):
+        if exc.code in (403, 404, 429):
+            atom_res = _check_via_atom(repo, branch, local)
+            if atom_res is not None:
+                return atom_res
             git_res = _check_via_git(repo, branch, local)
             if git_res is not None:
                 return git_res
+            if exc.code in (403, 429):
+                return UpdateCheckResult(
+                    ok=False,
+                    local_version=local.version,
+                    local_commit=local.commit,
+                    error="Limite temporário da API do GitHub (HTTP 403). Você ainda pode clicar em ATUALIZAR PELO GITHUB direto.",
+                )
             return UpdateCheckResult(
                 ok=False,
                 local_version=local.version,
@@ -210,6 +258,9 @@ def check_github_updates(
             error=f"Erro HTTP {exc.code} ao consultar GitHub.",
         )
     except Exception as exc:
+        atom_res = _check_via_atom(repo, branch, local)
+        if atom_res is not None:
+            return atom_res
         return UpdateCheckResult(
             ok=False,
             local_version=local.version,
@@ -292,6 +343,20 @@ def apply_github_update(
                 for py in cur_launcher.glob("*.py"):
                     shutil.copy2(py, bak_dir / py.name)
 
+            def _safe_copy(src_file: Path, dst_file: Path) -> bool:
+                dst_file.parent.mkdir(parents=True, exist_ok=True)
+                if dst_file.exists():
+                    try:
+                        os.chmod(dst_file, stat.S_IWRITE | stat.S_IREAD)
+                    except OSError:
+                        pass
+                try:
+                    shutil.copy2(src_file, dst_file)
+                    return True
+                except PermissionError:
+                    log(f"Arquivo em uso (pulado): {dst_file.name}")
+                    return False
+
             updated_count = 0
             # Copy updated launcher/, perf-profiles/, patches/, ferramentas/ and top-level cmd/docs
             for rel_dir in ("launcher", "perf-profiles", "patches", "ferramentas"):
@@ -308,14 +373,12 @@ def apply_github_update(
                     if item.is_dir():
                         target.mkdir(parents=True, exist_ok=True)
                     else:
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copy2(item, target)
-                        updated_count += 1
+                        if _safe_copy(item, target):
+                            updated_count += 1
 
             for top_file in ("Iniciar-Victory-Deck.cmd", "README.md"):
                 sf = src_root / top_file
-                if sf.exists():
-                    shutil.copy2(sf, app_root / top_file)
+                if sf.exists() and _safe_copy(sf, app_root / top_file):
                     updated_count += 1
 
             # Record new commit SHA in local version.json
