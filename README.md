@@ -7,7 +7,7 @@
 ## Início Rápido (VIctory Engine Deck)
 
 1. Clone ou baixe este repositório (`git clone https://github.com/luiksksk/public-changes-dedsec.git`).
-2. Abra **`Iniciar-Victory-Deck.cmd`** com dois cliques (instala automaticamente `Pillow` e `pywin32` no Python se faltarem).
+2. Abra **`Iniciar-Victory-Deck.cmd`** com dois cliques (baixa e instala **Python 3.12** e **Pillow** automaticamente se faltarem — ignora o atalho vazio da Microsoft Store).
 3. Clique em **`DEPENDÊNCIAS`** no topo do launcher para:
    - baixar o **Direct3D 12 Agility SDK (`D3D12Core.dll`)** oficial da Microsoft;
    - baixar **NVIDIA Streamline + DLSS 4** (para placas RTX) e **AMD FidelityFX SDK v2.4.0** (`FSR` + `FSR 3 Frame Gen 2x` para AMD e NVIDIA);

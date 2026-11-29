@@ -57,20 +57,19 @@ def inspect_dependencies(cfg: LauncherConfig) -> List[DependencyItem]:
     """Checks installation state of all required & optional dependencies."""
     items: List[DependencyItem] = []
 
-    # 1. Python GUI packages (Pillow + pywin32)
+    # 1. Python GUI package (Pillow)
     py_missing = []
-    for mod in ("PIL", "win32gui"):
-        try:
-            __import__(mod)
-        except Exception:
-            py_missing.append("Pillow" if mod == "PIL" else "pywin32")
+    try:
+        __import__("PIL")
+    except Exception:
+        py_missing.append("Pillow")
     items.append(
         DependencyItem(
             key="python_pkgs",
-            name="Pacotes Python (Pillow + pywin32)",
-            description="Necessários para a interface gráfica, prévia e controle de janela.",
+            name="Pacote Python (Pillow)",
+            description="Necessário para renderizar a interface gráfica do launcher.",
             installed=not py_missing,
-            detail="Instalado e ativo" if not py_missing else f"Faltando: {', '.join(py_missing)}",
+            detail="Instalado e ativo" if not py_missing else "Faltando: Pillow",
         )
     )
 
@@ -158,11 +157,15 @@ def install_dependency(
     try:
         if key == "python_pkgs":
             req_file = Path(__file__).resolve().parent / "requirements.txt"
-            log("Instalando pacotes Python via pip...")
-            args = [sys.executable, "-m", "pip", "install", "--upgrade"]
-            args += ["-r", str(req_file)] if req_file.exists() else ["Pillow", "pywin32"]
-            subprocess.run(args, check=True, creationflags=cf, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            return (True, "Pacotes Python (Pillow + pywin32) instalados!")
+            log("Instalando Pillow via pip...")
+            args = [sys.executable, "-m", "pip", "install", "--upgrade", "--prefer-binary"]
+            args += ["-r", str(req_file)] if req_file.exists() else ["Pillow"]
+            proc = subprocess.run(args, creationflags=cf, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+            if proc.returncode != 0:
+                proc = subprocess.run(args[:5] + ["--user"] + args[5:], creationflags=cf, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+            if proc.returncode != 0:
+                return (False, f"pip falhou: {(proc.stdout or '').strip()[-140:]}")
+            return (True, "Pillow instalado com sucesso!")
 
         if key == "d3d12_sdk":
             nv_exe = Path(cfg.victory_exe)
