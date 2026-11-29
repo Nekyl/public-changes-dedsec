@@ -1,4 +1,52 @@
-# VIctory na RTX 3060
+# VIctory Engine Deck · Multi-GPU (NVIDIA RTX, AMD RDNA2+ e AMD RX 580)
+
+> **Novo em v2.1:** Interface desktop original (**VIctory Engine Deck**) com suporte a **NVIDIA RTX (`v19 PGO`)**, **AMD RDNA2+ (`RX 6000/7000/9000`)** e **AMD RX 580 / GPUs sem Mesh Shaders (`Compute+VS`)**, **Atualizador Automático pelo GitHub**, **Gerenciador de Dependências em 1 clique**, aquecimento separado de **Shaders** e **Pipelines**, e **limpeza automática de RAM a cada 40 segundos**.
+>
+> Nenhum arquivo proprietário do jogo ou DLL de terceiros é hospedado neste repositório — o jogo vem da sua instalação local e os SDKs oficiais (Microsoft Direct3D 12 Agility SDK, NVIDIA Streamline/DLSS e AMD FidelityFX SDK v2.4.0) são baixados diretamente das fontes oficiais pelo botão **DEPENDÊNCIAS**.
+
+## Início Rápido (VIctory Engine Deck)
+
+1. Clone ou baixe este repositório (`git clone https://github.com/luiksksk/public-changes-dedsec.git`).
+2. Abra **`Iniciar-Victory-Deck.cmd`** com dois cliques (instala automaticamente `Pillow` e `pywin32` no Python se faltarem).
+3. Clique em **`DEPENDÊNCIAS`** no topo do launcher para:
+   - baixar o **Direct3D 12 Agility SDK (`D3D12Core.dll`)** oficial da Microsoft;
+   - baixar **NVIDIA Streamline + DLSS 4** (para placas RTX) e **AMD FidelityFX SDK v2.4.0** (`FSR` + `FSR 3 Frame Gen 2x` para AMD e NVIDIA);
+   - compilar localmente os runtimes **`victory.exe` (`v19 PGO`)** e **`victory-rx580.exe` (sem Mesh Shaders)** com [`ferramentas/compilar-v19-e-rx580.ps1`](ferramentas/compilar-v19-e-rx580.ps1).
+4. Clique em **`CONFIGURAR`**, aponte para a pasta do seu jogo (`game_scarlett_master.exe`), escolha o motor da sua placa e clique em **`JOGAR AGORA`**.
+
+### Recursos Principais do Launcher (`launcher/`)
+
+| Recurso | Descrição |
+| --- | --- |
+| **Multi-GPU (3 Motores)** | **NVIDIA RTX (`v19 PGO`)**, **AMD RDNA2+** (`Wave64` nativo) e **AMD RX 580 / Sem Mesh Shaders** (`bymsec/victory-rx580`, emulação `Compute+VS` + `Wave64`, também útil para RDNA1 / GTX 10). |
+| **HUD F3 Colorido (`v19`)** | Patch [`patches/VIctory-NVIDIA-v2026.11.29.01-rtx3060-v19.patch`](patches/VIctory-NVIDIA-v2026.11.29.01-rtx3060-v19.patch) adiciona HUD estilo telemetria com gráfico de frametime, 1% low, GPU %, VRAM (local/budget/cap/shared), barras individuais por núcleo de CPU, RAM, aviso automático `COMPILING SHADERS: N LEFT`, `CardCpu::Lazy` e leitura NVMe `OVERLAPPED`. |
+| **Aquecimento de Cache** | Botões dedicados **`AQUECER SHADERS`**, **`AQUECER PIPELINES`** e **`PRÉ-COMPILAR TUDO`** com barra de progresso em tempo real e caches isolados por arquitetura. |
+| **Limpeza de RAM (40s)** | Aplica `EmptyWorkingSet` apenas no processo do jogo a cada **40 segundos** + `VICTORY_WS_TRIM_COOLDOWN_S=40` para conter o crescimento da memória residente sem congelar a GPU. |
+| **Atualizador pelo GitHub** | Botão **`ATUALIZAÇÕES`** verifica novos commits no repositório `luiksksk/public-changes-dedsec` automaticamente ao abrir e aplica a atualização em 1 clique (via `git pull --ff-only` ou ZIP oficial do GitHub com backup automático, preservando suas configurações, saves e caches). |
+| **Gerenciador de Dependências** | Botão **`DEPENDÊNCIAS`** verifica e instala pacotes Python, Microsoft Agility SDK, NVIDIA DLSS, AMD FidelityFX SDK v2.4.0 e dispara a compilação local dos binários. |
+
+### Prévia da Interface
+
+| NVIDIA RTX (`v19 PGO`) | AMD RX 580 (`Sem Mesh Shaders`) |
+| --- | --- |
+| ![Deck NVIDIA](launcher/preview/deck-nvidia.png) | ![Deck RX 580](launcher/preview/deck-rx580.png) |
+
+| Gerenciador de Dependências | Atualizador GitHub |
+| --- | --- |
+| ![Dependências](launcher/preview/deck-deps.png) | ![Atualizações](launcher/preview/deck-updates.png) |
+
+### Compilação Manual dos Runtimes (Opcional)
+
+Se preferir compilar pelo terminal em vez de clicar em **DEPENDÊNCIAS** dentro do app:
+
+```powershell
+# Compila victory.exe (v19 RTX/RDNA2+) e victory-rx580.exe (AMD RX 580 sem Mesh Shaders)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\ferramentas\compilar-v19-e-rx580.ps1 -Alvo ambos
+```
+
+---
+
+## Histórico e Diagnóstico Técnico Anterior (RTX 3060)
 
 O manual explica como compilar no Windows e iniciar com sua instalação completa do jogo. A variante experimental `CoresPlanas` mostrou parte da rua durante a abertura na RTX 3060. A primeira cutscene com texturas e iluminação completas continua em investigação. [Manual de instalação e uso](MANUAL.md) · [Medições da CPU e da GPU](docs/diagnostico-rtx3060.md)
 

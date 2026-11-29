@@ -1,0 +1,938 @@
+"""Core logic for VIctory Engine Deck (Multi-GPU: NVIDIA RTX, AMD RDNA2+, and AMD RX 580 / No-Mesh-Shaders).
+Handles persistent config, isolated per-engine shader caches, validated env builders, shader/pipeline
+warming commands & progress parsing, hardware auto-detection, save backups, and 40s Win32 RAM trimming."""
+
+from __future__ import annotations
+
+import ctypes
+import ctypes.wintypes as wt
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+import zipfile
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+APP_ROOT = Path(__file__).resolve().parent.parent
+LOCAL_APPDATA = Path(os.environ.get("LOCALAPPDATA", str(APP_ROOT)))
+DECK_USER_HOME = LOCAL_APPDATA / "VictoryEngineDeck"
+LAB_DIR = APP_ROOT if (APP_ROOT / "bin-v19-pgo").exists() else Path(r"D:\VIctory-RTX3060-Lab\cold-project-vi-v0.3.11")
+
+
+def _first_existing(*candidates: Path, fallback: Path) -> Path:
+    for c in candidates:
+        if c.exists():
+            return c
+    return fallback
+
+
+DEFAULT_GAME_DIR = _first_existing(
+    Path(r"F:\gta6\GTA6.Xbox.v1.0.2.1"),
+    APP_ROOT / "game",
+    fallback=Path(r"C:\Games\GTA6"),
+)
+DEFAULT_NVIDIA_EXE = _first_existing(
+    APP_ROOT / "bin-v19-pgo" / "victory.exe",
+    LAB_DIR / "bin-v19-pgo" / "victory.exe",
+    fallback=APP_ROOT / "bin-v19-pgo" / "victory.exe",
+)
+DEFAULT_RX580_EXE = _first_existing(
+    APP_ROOT / "bin-amd-rx580" / "victory-rx580.exe",
+    LAB_DIR / "bin-amd-rx580" / "victory-rx580.exe",
+    fallback=APP_ROOT / "bin-amd-rx580" / "victory-rx580.exe",
+)
+DEFAULT_RX580_FFX_DIR = _first_existing(
+    APP_ROOT / "bin-amd-rx580" / "fidelityfx",
+    LAB_DIR / "bin-amd-rx580" / "fidelityfx",
+    fallback=APP_ROOT / "bin-amd-rx580" / "fidelityfx",
+)
+DEFAULT_PROFILE_SRC = Path(r"D:\VIctory-RTX3060-Lab\geometria-rtx3060-20261124\data-vipc")
+DEFAULT_CACHE_SRC = _first_existing(
+    APP_ROOT / "cache-seed-v19-play",
+    LAB_DIR / "cache-seed-v19-play",
+    fallback=APP_ROOT / "cache-seed-v19-play",
+)
+DEFAULT_DATA_DIR = _first_existing(
+    APP_ROOT / "teste-manual" / "perfil",
+    LAB_DIR / "teste-manual" / "perfil",
+    fallback=DECK_USER_HOME / "perfil",
+)
+DEFAULT_CACHE_DIR = _first_existing(
+    APP_ROOT / "teste-manual" / "cache-v19",
+    LAB_DIR / "teste-manual" / "cache-v19",
+    fallback=DECK_USER_HOME / "cache-v19",
+)
+DEFAULT_AMD_CACHE_DIR = _first_existing(
+    APP_ROOT / "teste-manual" / "cache-amd-rdna",
+    LAB_DIR / "teste-manual" / "cache-amd-rdna",
+    fallback=DECK_USER_HOME / "cache-amd-rdna",
+)
+DEFAULT_RX580_CACHE_DIR = _first_existing(
+    APP_ROOT / "teste-manual" / "cache-rx580-nomesh",
+    LAB_DIR / "teste-manual" / "cache-rx580-nomesh",
+    fallback=DECK_USER_HOME / "cache-rx580-nomesh",
+)
+DEFAULT_STREAM_CACHE_DIR = _first_existing(
+    Path(r"C:\VIctoryStreamCache"),
+    fallback=DECK_USER_HOME / "stream-cache",
+)
+DEFAULT_STREAMLINE_DIR = _first_existing(
+    Path(r"D:\VIctory-RTX3060-Lab\nvidia-sdk\Streamline\bin\x64"),
+    APP_ROOT / "bin-v19-pgo" / "streamline",
+    fallback=APP_ROOT / "bin-v19-pgo" / "streamline",
+)
+DEFAULT_SETTINGS_SRC = _first_existing(
+    APP_ROOT / "perf-profiles" / "settings-perfil25-competitivo.xml",
+    LAB_DIR / "perf-profiles" / "settings-perfil25-competitivo.xml",
+    fallback=APP_ROOT / "perf-profiles" / "settings-perfil25-competitivo.xml",
+)
+DEFAULT_SKIP_FILE = _first_existing(
+    APP_ROOT / "perf-profiles" / "skip-perfil25-competitivo-v18.txt",
+    LAB_DIR / "perf-profiles" / "skip-perfil25-competitivo-v18.txt",
+    fallback=APP_ROOT / "perf-profiles" / "skip-perfil25-competitivo-v18.txt",
+)
+CONFIG_PATH = Path(__file__).resolve().parent / "launcher-v2-config.json"
+
+RX580_DEFAULT_PATCH = "0x28d0d60=31c0c3:ffc9f7c1f7ffffff0f94c0c3"
+
+ENGINE_META: Dict[str, Dict[str, object]] = {
+    "nvidia": {
+        "name": "NVIDIA RTX",
+        "short": "v19 PGO · DLSS 4 K",
+        "header": "NVIDIA RTX — v19 PGO",
+        "tech": "MESH NATIVO · DLSS 4 PRESET K",
+        "accent": (16, 217, 142),
+        "accent2": (56, 189, 248),
+        "hex": "#10D98E",
+        "hex2": "#38BDF8",
+    },
+    "amd_rdna": {
+        "name": "AMD RDNA2+",
+        "short": "RX 6000-9000 · FSR",
+        "header": "AMD RDNA2+ — MESH NATIVO + FSR",
+        "tech": "RX 6000 / 7000 / 9000 · INFINITY CACHE",
+        "accent": (255, 59, 78),
+        "accent2": (251, 113, 133),
+        "hex": "#FF3B4E",
+        "hex2": "#FB7185",
+    },
+    "amd_rx580": {
+        "name": "AMD RX 580 · SEM MESH",
+        "short": "Polaris · RDNA1 · GTX 10",
+        "header": "AMD RX 580 / LEGADO — SEM MESH SHADERS",
+        "tech": "COMPUTE+VS MESH EMULATION · WAVE64 · FSR",
+        "accent": (245, 158, 11),
+        "accent2": (251, 146, 60),
+        "hex": "#F59E0B",
+        "hex2": "#FB923C",
+    },
+}
+
+ENGINE_PRESETS: Dict[str, Dict[str, Dict[str, object]]] = {
+    "nvidia": {
+        "nitido": {
+            "label": "DLSS NÍTIDO",
+            "subtitle": "1080p · Perf K · Sem FG",
+            "dlss_mode": "performance",
+            "dlss_preset": "k",
+            "framegen": "off",
+            "console": "series-s",
+            "fps_max": "60",
+        },
+        "maxfps": {
+            "label": "DLSS MAX FPS",
+            "subtitle": "1080p · Ultra K · Menor VRAM",
+            "dlss_mode": "ultraperformance",
+            "dlss_preset": "k",
+            "framegen": "off",
+            "console": "series-s",
+            "fps_max": "60",
+        },
+        "qualidade": {
+            "label": "DLSS QUALIDADE",
+            "subtitle": "1080p · Bal K · Nitidez Máx",
+            "dlss_mode": "balanced",
+            "dlss_preset": "k",
+            "framegen": "off",
+            "console": "series-s",
+            "fps_max": "60",
+        },
+    },
+    "amd_rdna": {
+        "equilibrado": {
+            "label": "RDNA EQUILIBRADO",
+            "subtitle": "1080p · Series S · Sem FG",
+            "amd_vram_safe": False,
+            "framegen": "off",
+            "console": "series-s",
+            "fps_max": "60",
+        },
+        "seguro8gb": {
+            "label": "RDNA 8GB SEGURO",
+            "subtitle": "720p · VRAM Contida · Sem FG",
+            "amd_vram_safe": True,
+            "framegen": "off",
+            "console": "series-s",
+            "fps_max": "60",
+        },
+        "fsr2x": {
+            "label": "RDNA + FSR FG 2X",
+            "subtitle": "1080p · FSR 3 FrameGen 2x",
+            "amd_vram_safe": False,
+            "framegen": "fsr",
+            "console": "series-s",
+            "fps_max": "60",
+        },
+    },
+    "amd_rx580": {
+        "rx580_ultra": {
+            "label": "RX 580 ULTRA",
+            "subtitle": "720p · FSR Ultra · Sem Mesh",
+            "rx580_fsr": "ultra-performance",
+            "rx580_mip_drop": 2,
+            "rx580_audio_off": True,
+            "rx580_force_fallback": True,
+            "console": "series-s",
+        },
+        "rx580_perf": {
+            "label": "RX 580 PERF",
+            "subtitle": "720p · FSR Perf · Mais Nítido",
+            "rx580_fsr": "performance",
+            "rx580_mip_drop": 1,
+            "rx580_audio_off": False,
+            "rx580_force_fallback": True,
+            "console": "series-s",
+        },
+        "rx580_compat": {
+            "label": "COMPAT / GTX 10",
+            "subtitle": "720p · Sem Mesh + Wave32/64",
+            "rx580_fsr": "ultra-performance",
+            "rx580_mip_drop": 2,
+            "rx580_audio_off": False,
+            "rx580_force_fallback": True,
+            "console": "series-s",
+        },
+    },
+}
+
+
+@dataclass
+class LauncherConfig:
+    engine: str = "nvidia"  # "nvidia" | "amd_rdna" | "amd_rx580"
+    preset: str = "nitido"
+    game_dir: str = str(DEFAULT_GAME_DIR)
+    victory_exe: str = str(DEFAULT_NVIDIA_EXE)
+    amd_rdna_exe: str = str(DEFAULT_NVIDIA_EXE)  # defaults to v19 (or user can point to RAZDA4A_XEN.exe)
+    rx580_exe: str = str(DEFAULT_RX580_EXE)
+    data_dir: str = str(DEFAULT_DATA_DIR)
+    cache_dir: str = str(DEFAULT_CACHE_DIR)
+    amd_cache_dir: str = str(DEFAULT_AMD_CACHE_DIR)
+    rx580_cache_dir: str = str(DEFAULT_RX580_CACHE_DIR)
+    stream_cache_dir: str = str(DEFAULT_STREAM_CACHE_DIR)
+    # NVIDIA / Shared options
+    dlss_mode: str = "performance"
+    dlss_preset: str = "k"
+    framegen: str = "off"
+    console: str = "series-s"
+    fps_max: str = "60"
+    hud_panel: bool = True
+    shader_banner: bool = True
+    # AMD RDNA2+ options
+    amd_vram_safe: bool = False
+    # AMD RX 580 / No-Mesh-Shader options
+    rx580_fsr: str = "ultra-performance"
+    rx580_mip_drop: int = 2
+    rx580_audio_off: bool = True
+    rx580_force_fallback: bool = True
+    # Memory cleaner (40s default) & warm workers
+    mem_clean_enabled: bool = True
+    mem_clean_interval_s: int = 40
+    mem_clean_threshold_mb: int = 3584
+    warm_jobs: int = 4
+    shader_jobs: int = 8
+    # GitHub Auto-Updater settings
+    github_repo: str = "luiksksk/public-changes-dedsec"
+    github_branch: str = "main"
+    github_token: str = ""
+
+    def active_exe(self) -> str:
+        if self.engine == "amd_rx580":
+            return self.rx580_exe
+        if self.engine == "amd_rdna":
+            return self.amd_rdna_exe
+        return self.victory_exe
+
+    def active_cache_dir(self) -> str:
+        if self.engine == "amd_rx580":
+            return self.rx580_cache_dir
+        if self.engine == "amd_rdna":
+            return self.amd_cache_dir
+        return self.cache_dir
+
+    def set_engine(self, engine: str) -> None:
+        if engine not in ENGINE_META:
+            return
+        self.engine = engine
+        presets = ENGINE_PRESETS[engine]
+        if self.preset not in presets:
+            first_key = next(iter(presets))
+            self.apply_preset(first_key)
+
+    def apply_preset(self, key: str) -> None:
+        presets = ENGINE_PRESETS.get(self.engine, {})
+        if key not in presets:
+            return
+        p = presets[key]
+        self.preset = key
+        for k, v in p.items():
+            if hasattr(self, k):
+                setattr(self, k, v)
+
+    def save(self, path: Path = CONFIG_PATH) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Path = CONFIG_PATH) -> "LauncherConfig":
+        if not path.exists():
+            return cls()
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            valid = {f.name for f in cls.__dataclass_fields__.values()}
+            filtered = {k: v for k, v in raw.items() if k in valid}
+            cfg = cls(**filtered)
+            if cfg.engine not in ENGINE_META:
+                cfg.engine = "nvidia"
+            cfg.mem_clean_interval_s = max(10, min(600, int(cfg.mem_clean_interval_s)))
+            cfg.warm_jobs = max(1, min(12, int(cfg.warm_jobs)))
+            cfg.shader_jobs = max(1, min(16, int(cfg.shader_jobs)))
+            cfg.rx580_mip_drop = max(0, min(3, int(cfg.rx580_mip_drop)))
+            return cfg
+        except Exception:
+            return cls()
+
+
+def build_victory_env(cfg: LauncherConfig, base_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Builds the exact verified environment for NVIDIA RTX, AMD RDNA2+, or AMD RX 580 (No Mesh Shaders)."""
+    src = base_env if base_env is not None else dict(os.environ)
+    env = {k: v for k, v in src.items() if not k.startswith("VICTORY_")}
+    cooldown = str(max(10, int(cfg.mem_clean_interval_s)))
+
+    if cfg.engine == "amd_rx580":
+        # Verified bymsec/victory-rx580 Compute+VS Mesh Emulation profile (RX 580 / Polaris / RDNA1 / GTX 10)
+        env.update(
+            {
+                "VICTORY_GAME_DIR": cfg.game_dir,
+                "VICTORY_DATA_DIR": cfg.data_dir,
+                "VICTORY_CACHE_DIR": cfg.rx580_cache_dir,
+                "VICTORY_MESH_FALLBACK": "1" if cfg.rx580_force_fallback else "0",
+                "VICTORY_WAVE32_HALVES": "1",
+                "VICTORY_SHADER_LOOP_LIMIT": "256",
+                "VICTORY_MESH_POOL_MB": "8",
+                "VICTORY_MESH_INDIRECT_MB": "8",
+                "VICTORY_TEXTURE_MIP_DROP": str(cfg.rx580_mip_drop),
+                "VICTORY_GI_STANDIN": "1",
+                "VICTORY_GI_STANDIN_SKIP": "1",
+                "VICTORY_SKIP_MOVIES": "1",
+                "VICTORY_ROOT_VIEW_LENIENT": "1",
+                "VICTORY_INDIRECT_REST": "0",
+                "VICTORY_SHOW_AFTER": "1",
+                "VICTORY_WINDOW_MAX": "1280x720",
+                "VICTORY_SWAPCHAIN_MAX": "1280x720",
+                "VICTORY_SPARE_LISTS": "256",
+                "VICTORY_ALLOCATOR_RENEW_EVERY": "64",
+                "VICTORY_THIN": "0",
+                "VICTORY_FRAME_GEN": "0",
+                "VICTORY_PIPELINE_BOOK": "1",
+                "VICTORY_OVERLAY": "hidden",
+                "VICTORY_PATCH": RX580_DEFAULT_PATCH,
+                "VICTORY_LOG": "warn",
+            }
+        )
+        if cfg.rx580_audio_off:
+            env["VICTORY_AUDIO"] = "off"
+        if cfg.rx580_fsr != "off" and DEFAULT_RX580_FFX_DIR.exists():
+            env["VICTORY_FSR"] = cfg.rx580_fsr
+            env["VICTORY_FIDELITYFX_DIR"] = str(DEFAULT_RX580_FFX_DIR)
+        return env
+
+    # Shared v19-PGO base for NVIDIA RTX and AMD RDNA2+ (RX 6000 / 7000 / 9000)
+    skip_posix = str(DEFAULT_SKIP_FILE).replace("\\", "/")
+    is_amd = cfg.engine == "amd_rdna"
+
+    env.update(
+        {
+            "VICTORY_GAME_DIR": cfg.game_dir,
+            "VICTORY_DATA_DIR": cfg.data_dir,
+            "VICTORY_CACHE_DIR": cfg.active_cache_dir(),
+            "VICTORY_STREAMLINE_DIR": str(DEFAULT_STREAMLINE_DIR),
+            "VICTORY_DSTORAGE_CACHE_DIR": cfg.stream_cache_dir,
+            "VICTORY_DSTORAGE_CACHE_MB": "20480",
+            "VICTORY_DSTORAGE_RAM_CACHE_MB": "128",
+            "VICTORY_DSTORAGE_CACHE_VERIFY": "0",
+            "VICTORY_DSTORAGE_IO_CONCURRENCY": "4",
+            "VICTORY_DSTORAGE_ELEVATOR": "1",
+            "VICTORY_DLSS": "0" if (is_amd or cfg.dlss_mode == "off") else "1",
+            "VICTORY_DLSS_MODE": "performance" if cfg.dlss_mode == "off" else cfg.dlss_mode,
+            "VICTORY_FRAMEGEN": "0" if cfg.framegen == "off" else "1",
+            "VICTORY_FPS_MAX": str(cfg.fps_max),
+            "VICTORY_MAX_ANISO": "4",
+            "VICTORY_LOG": "warn",
+            "VICTORY_PANEL": "1" if cfg.hud_panel else "0",
+            "VICTORY_SHADER_BANNER": "1" if cfg.shader_banner else "0",
+            "VICTORY_ADVISOR_FIRST": "0",
+            "VICTORY_CARD_METER": "0",
+            "VICTORY_AMBIENT": "0.8",
+            "VICTORY_AMBIENT_AIR": "1",
+            "VICTORY_BVH_MISS": "1",
+            "VICTORY_NAN_SCRUB": "1",
+            "VICTORY_EARLY_DEPTH": "1",
+            "VICTORY_SAMPLED_MARKS": "1",
+            "VICTORY_LEAVE_OUT": f"@{skip_posix}",
+            "VICTORY_CARD_CPU_LAZY": "1",
+            "VICTORY_CARD_CPU_HEAP": "1",
+            "VICTORY_WS_TRIM_MB": str(cfg.mem_clean_threshold_mb) if cfg.mem_clean_enabled else "0",
+            "VICTORY_WS_TRIM_COOLDOWN_S": cooldown,
+            "VICTORY_COMMIT_FLOOR_MB": "1024",
+            "VICTORY_COMMIT_GROWTH": "1",
+            "VICTORY_CARD_BUFFERS_MB": "1024" if (is_amd and cfg.amd_vram_safe) else "1536",
+            "VICTORY_CARD_BUFFERS_MIN_KB": "64",
+            "VICTORY_CARD_WINDOWS_MB": "1536" if (is_amd and cfg.amd_vram_safe) else "2048",
+            "VICTORY_WINDOWS_BAR_MB": "512" if (is_amd and cfg.amd_vram_safe) else "768",
+            "VICTORY_SEND_BAR": "0",
+            "VICTORY_WINDOW_GROW": "0",
+            "VICTORY_TEXTURE_MAX": "1024",
+            "VICTORY_KEEP_FREED": "0",
+            "VICTORY_SPARE_SCALE": "1",
+            "VICTORY_PROCESS_MEMORY": "0",
+            "VICTORY_ALLOCATOR_TRIM": "1",
+            "VICTORY_BUDGET_PACK": "1",
+            "VICTORY_PIPELINE_BOOK": "1",
+            # Ampere 3 MB L2 prefers PORT_CONSTANTS=0; RDNA2/3/4 Infinity Cache benefits from PORT_CONSTANTS=1
+            "VICTORY_PORT_CONSTANTS": "1" if is_amd else "0",
+            "VICTORY_NEW_BATCH": "0",
+            "VICTORY_FLUSH_SIFT": "1",
+            "VICTORY_FRONT_SIFT": "1",
+            "VICTORY_THIN": "1",
+            "VICTORY_THIN_THREADS": "4",
+            "VICTORY_ASK_EARLY": "2",
+            "VICTORY_RECHECK_SOON": "0",
+            "VICTORY_INDIRECT_MERGE": "1",
+            "VICTORY_JOIN_PARTS": "16",
+            "VICTORY_JOIN_LISTS": "96",
+            "VICTORY_RELAY": "2",
+            "VICTORY_RELAY_COPY": "1",
+            "VICTORY_WIDE_BACK": "1",
+            "VICTORY_WIDE_THREADS": "4",
+            "VICTORY_CARD_REHASH_RUNS": "1",
+            "VICTORY_JOIN_COPIES": "1",
+            "VICTORY_CARD_STEPS": "2",
+            "VICTORY_INDIRECT_WINDOW": "1",
+            "VICTORY_INDIRECT_BATCH": "2",
+            "VICTORY_UPLOAD_AHEAD": "1",
+            "VICTORY_SHOW_AFTER": "1",
+            "VICTORY_MAP_THREADS": "1",
+            "VICTORY_PASSES_HOT": "1",
+            "VICTORY_HELPER_PRIORITY": "0",
+            "VICTORY_WC_NO_BACK": "1",
+            "VICTORY_WC_NO_BACK_MIN_KB": "1024",
+            "VICTORY_SOFT_VIEWS": "copies",
+            "VICTORY_TEXTURE_POOL": "1",
+            "VICTORY_RIPE_BLOCKS": "0",
+            "VICTORY_TEXTURE_NO_WAIT": "1",
+            "VICTORY_TEXTURE_CATCHUP": "0",
+            "VICTORY_TEXTURE_STAGE_MS": "24",
+            "VICTORY_LEVELS_ON_DEMAND": "0",
+            "VICTORY_PRELUDE_UPLOADS": "0",
+            "VICTORY_SHOW_NEW_LATER": "1",
+            "VICTORY_POOL_SMALL": "0",
+            "VICTORY_TABLED_REREAD": "1",
+            "VICTORY_QUEUE_HOST_TEXTURES": "0",
+            "VICTORY_HEAP_SYNC_FIRST": "1",
+            "VICTORY_SYNC_IN_PLACE": "1",
+            "VICTORY_SPANS_QUICK": "1",
+            "VICTORY_SYNC_FINE": "1",
+            "VICTORY_HEAP_SYNC_AT_SUBMIT": "1",
+            "VICTORY_SLOT_EVICT": "0",
+            "VICTORY_SAMPLED_EVICT": "0",
+            "VICTORY_LAZY_COMPARE_MB": "64",
+            "VICTORY_LAZY_NARROW": "1",
+            "VICTORY_FILL_TITLE": "1",
+            "VICTORY_CLOSE_LEAN": "1",
+            "VICTORY_CBV_ONCE": "1",
+            "VICTORY_MEMORY_NO_WAIT": "1",
+            "VICTORY_CARD_FORWARD": "1",
+            "VICTORY_RT_SKIP_DEAD": "1",
+            "VICTORY_RT_SKIP_GATHER_COPY": "1",
+            "VICTORY_SEND_BESIDE": "1",
+            "VICTORY_GUARD_REST": "20000",
+            "VICTORY_LAND_SKIP": "1",
+            "VICTORY_PICKED_WRITES": "1",
+        }
+    )
+
+    if is_amd:
+        if DEFAULT_RX580_FFX_DIR.exists():
+            env["VICTORY_FIDELITYFX_DIR"] = str(DEFAULT_RX580_FFX_DIR)
+        if cfg.amd_vram_safe:
+            env["VICTORY_WINDOW_MAX"] = "1280x720"
+            env["VICTORY_DISPLAY_MODE"] = "1280x720"
+        if cfg.framegen == "fsr":
+            env["VICTORY_FRAMEGEN_BACKEND"] = "fsr"
+    else:
+        if cfg.dlss_preset != "auto":
+            env["VICTORY_DLSS_PRESET"] = cfg.dlss_preset
+        if cfg.framegen == "fsr":
+            env["VICTORY_FRAMEGEN_BACKEND"] = "fsr"
+            if DEFAULT_RX580_FFX_DIR.exists():
+                env["VICTORY_FIDELITYFX_DIR"] = str(DEFAULT_RX580_FFX_DIR)
+        elif cfg.framegen == "dlss":
+            env["VICTORY_FRAMEGEN_BACKEND"] = "dlss"
+    return env
+
+
+def build_command(cfg: LauncherConfig, action: str) -> List[str]:
+    """Returns exact CLI argv for `play`, `shaders`, `warm`, `preload`, or `clear` across all 3 engines."""
+    exe = cfg.active_exe()
+    game_exe = str(Path(cfg.game_dir) / "game_scarlett_master.exe")
+
+    if action == "play":
+        return [exe, "run", game_exe, "--execute", "--console", cfg.console]
+
+    if cfg.engine == "amd_rx580":
+        # victory-rx580 uses `translate --cache` for shaders and `--pipelines` for GPU PSO library
+        if action == "shaders":
+            return [exe, "translate", "--cache", "--jobs", str(cfg.shader_jobs), cfg.game_dir]
+        if action in ("warm", "preload"):
+            return [exe, "translate", "--cache", "--pipelines", "--jobs", str(cfg.warm_jobs), cfg.game_dir]
+        if action == "clear":
+            return []  # handled cleanly via filesystem delete of rx580 cache dir
+        raise ValueError(f"Unknown action: {action}")
+
+    if action == "shaders":
+        return [exe, "shaders", cfg.game_dir, "--jobs", str(cfg.shader_jobs)]
+    if action == "warm":
+        return [exe, "warm", "--jobs", str(cfg.warm_jobs)]
+    if action == "preload":
+        return [exe, "preload", cfg.game_dir, "--jobs", str(cfg.warm_jobs)]
+    if action == "clear":
+        return [exe, "clear-shaders"]
+    raise ValueError(f"Unknown action: {action}")
+
+
+def ensure_seeded_dirs(cfg: LauncherConfig) -> List[str]:
+    """Ensures profile, engine cache dir, and safe competitive settings.xml exist."""
+    notes: List[str] = []
+    data_dir = Path(cfg.data_dir)
+    if not data_dir.exists() and DEFAULT_PROFILE_SRC.exists():
+        shutil.copytree(DEFAULT_PROFILE_SRC, data_dir)
+        notes.append("Perfil base copiado para teste-manual\\perfil.")
+
+    cache_dir = Path(cfg.active_cache_dir())
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    if cfg.engine == "nvidia":
+        host_pipes = cache_dir / "pipelines" / "host-pipelines.bin"
+        if not host_pipes.exists() and DEFAULT_CACHE_SRC.exists():
+            shutil.copytree(DEFAULT_CACHE_SRC, cache_dir, dirs_exist_ok=True)
+            notes.append("Cache NVIDIA pré-aquecido (159 MiB) restaurado.")
+
+    settings_dst = data_dir / "7952987A" / "storage" / "settings" / "settings.xml"
+    if DEFAULT_SETTINGS_SRC.exists():
+        settings_dst.parent.mkdir(parents=True, exist_ok=True)
+        bak = settings_dst.with_suffix(".xml.orig.bak")
+        if settings_dst.exists() and not bak.exists():
+            shutil.copy2(settings_dst, bak)
+        shutil.copy2(DEFAULT_SETTINGS_SRC, settings_dst)
+    return notes
+
+
+def clear_engine_cache(cfg: LauncherConfig) -> None:
+    """Clears compiled shaders/pipelines for the active engine while preserving saves."""
+    if cfg.engine == "amd_rx580":
+        cdir = Path(cfg.rx580_cache_dir)
+        if cdir.exists():
+            for sub in ("pipelines", "shaders"):
+                p = cdir / sub
+                if p.exists():
+                    shutil.rmtree(p, ignore_errors=True)
+        return
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.run(
+        build_command(cfg, "clear"),
+        cwd=str(Path(cfg.active_exe()).parent),
+        env=build_victory_env(cfg),
+        creationflags=creationflags,
+        check=True,
+    )
+
+
+@dataclass
+class CacheStatus:
+    host_pipelines_mib: float = 0.0
+    known_pipelines_mib: float = 0.0
+    known_shaders_mib: float = 0.0
+    stream_cache_gib: float = 0.0
+
+    @property
+    def is_warm(self) -> bool:
+        return self.host_pipelines_mib >= 10.0 or self.known_shaders_mib >= 25.0
+
+    def summary(self) -> str:
+        if self.host_pipelines_mib >= 10.0:
+            return f"PRÉ-AQUECIDO · Pipelines {self.host_pipelines_mib:.1f} MiB · Shaders {self.known_shaders_mib:.1f} MiB"
+        if self.known_shaders_mib >= 1.0 or self.known_pipelines_mib >= 0.5:
+            return f"PARCIAL · Shaders {self.known_shaders_mib:.1f} MiB · Pipelines {self.host_pipelines_mib:.1f} MiB"
+        return "CACHE FRIO — clique em AQUECER SHADERS / PIPELINES antes de jogar"
+
+
+def inspect_cache_status(cache_dir: str, stream_cache_dir: str = "") -> CacheStatus:
+    st = CacheStatus()
+    base = Path(cache_dir)
+    pipes = base / "pipelines"
+    for fname, attr in (
+        ("host-pipelines.bin", "host_pipelines_mib"),
+        ("known-pipelines.bin", "known_pipelines_mib"),
+        ("known-shaders.bin", "known_shaders_mib"),
+    ):
+        fp = pipes / fname
+        if fp.exists():
+            setattr(st, attr, fp.stat().st_size / (1024 * 1024))
+    for sub in ("shaders", "translated"):
+        sd = base / sub
+        if sd.exists():
+            total_b = 0
+            try:
+                for p in sd.rglob("*"):
+                    if p.is_file():
+                        total_b += p.stat().st_size
+            except OSError:
+                pass
+            st.known_shaders_mib = max(st.known_shaders_mib, total_b / (1024 * 1024))
+    if stream_cache_dir:
+        sc = Path(stream_cache_dir)
+        if sc.exists():
+            total_b = 0
+            try:
+                for p in sc.iterdir():
+                    if p.is_file():
+                        total_b += p.stat().st_size
+            except OSError:
+                pass
+            st.stream_cache_gib = total_b / (1024 ** 3)
+    return st
+
+
+def backup_saves(data_dir: str, backups_root: Path = LAB_DIR / "backups-saves") -> Path:
+    src = Path(data_dir)
+    if not src.exists():
+        raise FileNotFoundError(f"Pasta de saves não encontrada: {src}")
+    backups_root.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dst = backups_root / f"save-backup-{stamp}.zip"
+    with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=5) as zf:
+        for file in src.rglob("*"):
+            if file.is_file():
+                zf.write(file, file.relative_to(src))
+    return dst
+
+
+# ---- Live Shader / Pipeline Preload Parser (NVIDIA v19 + AMD RX 580 translate --cache) ----
+
+_RE_SHADERS_AT = re.compile(r"^(\d+) shaders in the cache,\s*(\d+) s$")
+_RE_SHADERS_END = re.compile(r"^(\d+) shaders in the cache,\s*(\d+) do not translate,\s*(\d+) s$")
+_RE_TRANSLATE_PCT = re.compile(r"(\d+)\s*/\s*(\d+)\s*shaders?")
+_RE_PIPES_START = re.compile(r"^(\d+) pipelines known,\s*(\d+) made before .*;\s*(\d+) to make,\s*(\d+) processes$")
+_RE_PIPES_AT = re.compile(r"^(\d+) of (\d+),\s*(\d+) s$")
+_RE_PIPES_END = re.compile(r"^(\d+) made in (\d+) s")
+_RE_LIB_START = re.compile(r"^into the pipeline library:\s*(\d+) pipelines")
+_RE_LIB_AT = re.compile(r"^(\d+) of (\d+) in the library,\s*(\d+) s$")
+_RE_LIB_END = re.compile(r"^(\d+) of (\d+) in the pipeline library in (\d+) s$")
+_RE_ALL_DONE = re.compile(r"^Shaders preloaded in ([\d.]+) min")
+
+
+@dataclass
+class PreloadProgress:
+    action: str = "preload"
+    stage: str = "Preparando..."
+    count: int = 0
+    total: int = 0
+    elapsed_s: int = 0
+    finished: bool = False
+    error: Optional[str] = None
+    last_lines: List[str] = field(default_factory=list)
+
+    @property
+    def fraction(self) -> Optional[float]:
+        if self.finished:
+            return 1.0
+        if self.total > 0:
+            return max(0.0, min(1.0, self.count / self.total))
+        return None
+
+    def feed(self, raw_line: str) -> None:
+        line = raw_line.strip()
+        if not line:
+            return
+        self.last_lines.append(line)
+        if len(self.last_lines) > 10:
+            self.last_lines.pop(0)
+
+        if m := _RE_SHADERS_AT.match(line):
+            self.stage = "Traduzindo Shaders DXIL"
+            self.count = int(m.group(1))
+            self.total = 0
+            self.elapsed_s = int(m.group(2))
+        elif m := _RE_SHADERS_END.match(line):
+            self.stage = f"Shaders no cache: {m.group(1)} ({m.group(3)}s)"
+            self.count = int(m.group(1))
+            self.total = int(m.group(1))
+            self.elapsed_s = int(m.group(3))
+            if self.action == "shaders":
+                self.finished = True
+        elif m := _RE_TRANSLATE_PCT.search(line):
+            self.stage = "Traduzindo Shaders (Compute/VS)"
+            self.count = int(m.group(1))
+            self.total = int(m.group(2))
+        elif m := _RE_PIPES_START.match(line):
+            known, before, todo, procs = int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4))
+            self.stage = f"Compilando Pipelines ({procs} proc · {before}/{known})"
+            self.count = 0
+            self.total = todo
+        elif m := _RE_PIPES_AT.match(line):
+            self.stage = "Compilando Pipelines na GPU"
+            self.count = int(m.group(1))
+            self.total = int(m.group(2))
+            self.elapsed_s = int(m.group(3))
+        elif m := _RE_PIPES_END.match(line):
+            self.stage = f"Pipelines prontos: {m.group(1)} em {m.group(2)}s"
+            self.count = int(m.group(1))
+            self.total = max(self.total, self.count)
+            self.elapsed_s = int(m.group(2))
+            if self.action == "warm":
+                self.finished = True
+        elif m := _RE_LIB_START.match(line):
+            self.stage = "Gravando biblioteca host-pipelines.bin"
+            self.count = 0
+            self.total = int(m.group(1))
+        elif m := _RE_LIB_AT.match(line):
+            self.stage = "Gravando host-pipelines.bin"
+            self.count = int(m.group(1))
+            self.total = int(m.group(2))
+            self.elapsed_s = int(m.group(3))
+        elif m := _RE_LIB_END.match(line):
+            self.stage = f"Biblioteca gravada: {m.group(1)}/{m.group(2)}"
+            self.count = int(m.group(1))
+            self.total = int(m.group(2))
+            self.elapsed_s = int(m.group(3))
+        elif m := _RE_ALL_DONE.match(line):
+            self.stage = f"Pré-compilação concluída em {m.group(1)} min!"
+            self.finished = True
+        elif line.startswith("Error: "):
+            self.error = line[7:]
+
+
+# ---- Win32 RAM Telemetry & Safe 40s Working Set Trimmer ----
+
+class _MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", wt.DWORD),
+        ("dwMemoryLoad", wt.DWORD),
+        ("ullTotalPhys", ctypes.c_uint64),
+        ("ullAvailPhys", ctypes.c_uint64),
+        ("ullTotalPageFile", ctypes.c_uint64),
+        ("ullAvailPageFile", ctypes.c_uint64),
+        ("ullTotalVirtual", ctypes.c_uint64),
+        ("ullAvailVirtual", ctypes.c_uint64),
+        ("ullAvailExtendedVirtual", ctypes.c_uint64),
+    ]
+
+
+class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("cb", wt.DWORD),
+        ("PageFaultCount", wt.DWORD),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+    ]
+
+
+_PROCESS_QUERY_INFORMATION = 0x0400
+_PROCESS_SET_QUOTA = 0x0100
+
+
+def query_system_ram() -> Tuple[float, float, float, int]:
+    """Returns `(used_gib, total_gib, free_gib, load_pct)`."""
+    stat = _MEMORYSTATUSEX()
+    stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+        return (0.0, 0.0, 0.0, 0)
+    gib = float(1 << 30)
+    total = stat.ullTotalPhys / gib
+    free = stat.ullAvailPhys / gib
+    return (max(0.0, total - free), total, free, int(stat.dwMemoryLoad))
+
+
+def query_process_ram(pid: int) -> Optional[Tuple[float, float]]:
+    """Returns `(working_set_gib, private_commit_gib)` for a PID."""
+    k32 = ctypes.windll.kernel32
+    psapi = ctypes.windll.psapi
+    handle = k32.OpenProcess(_PROCESS_QUERY_INFORMATION, False, int(pid))
+    if not handle:
+        return None
+    try:
+        pmc = _PROCESS_MEMORY_COUNTERS()
+        pmc.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
+        if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(pmc), pmc.cb):
+            return None
+        gib = float(1 << 30)
+        return (pmc.WorkingSetSize / gib, pmc.PagefileUsage / gib)
+    finally:
+        k32.CloseHandle(handle)
+
+
+def find_runtime_pids() -> List[int]:
+    """Finds running `victory.exe`, `victory-rx580.exe`, or `RAZDA4A_XEN.exe` PIDs."""
+    targets = {"victory.exe", "victory-rx580.exe", "razda4a_xen.exe"}
+    try:
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        out = subprocess.check_output(
+            ["tasklist", "/FO", "CSV", "/NH"],
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            creationflags=creationflags,
+            timeout=3,
+        )
+        pids: List[int] = []
+        for line in out.splitlines():
+            parts = [p.strip('"') for p in line.split(",")]
+            if len(parts) >= 2 and parts[0].lower() in targets and parts[1].isdigit():
+                pids.append(int(parts[1]))
+        return pids
+    except Exception:
+        return []
+
+
+@dataclass
+class TrimResult:
+    ok: bool
+    pids: List[int]
+    free_before_gib: float
+    free_after_gib: float
+    ws_before_gib: float
+    ws_after_gib: float
+
+    @property
+    def gained_gib(self) -> float:
+        return max(0.0, self.free_after_gib - self.free_before_gib)
+
+
+def trim_working_set(target_pids: Optional[List[int]] = None) -> TrimResult:
+    """Safely trims cold Working Set pages of the running game process without purging global Standby."""
+    _, _, free_before, _ = query_system_ram()
+    pids = list(target_pids) if target_pids else find_runtime_pids()
+    if not pids:
+        pids = [os.getpid()]
+
+    k32 = ctypes.windll.kernel32
+    psapi = ctypes.windll.psapi
+    ws_before = 0.0
+    ws_after = 0.0
+    any_ok = False
+
+    for pid in pids:
+        before = query_process_ram(pid)
+        if before:
+            ws_before += before[0]
+        handle = k32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_QUERY_INFORMATION, False, int(pid))
+        if handle:
+            try:
+                if psapi.EmptyWorkingSet(handle):
+                    any_ok = True
+            finally:
+                k32.CloseHandle(handle)
+        after = query_process_ram(pid)
+        if after:
+            ws_after += after[0]
+
+    _, _, free_after, _ = query_system_ram()
+    return TrimResult(
+        ok=any_ok,
+        pids=pids,
+        free_before_gib=free_before,
+        free_after_gib=free_after,
+        ws_before_gib=ws_before,
+        ws_after_gib=ws_after,
+    )
+
+
+@dataclass
+class HardwareProfile:
+    gpu_name: str = "NVIDIA GeForce RTX 3060"
+    cpu_name: str = "AMD Ryzen 5 5600GT"
+    recommended_engine: str = "nvidia"
+    mesh_native: bool = True
+
+
+def classify_gpu_engine(gpu_name: str) -> Tuple[str, bool]:
+    """Classifies a GPU name into `nvidia`, `amd_rdna`, or `amd_rx580` (no mesh shaders)."""
+    u = gpu_name.upper()
+    if "NVIDIA" in u or "GEFORCE" in u or "RTX" in u or "GTX" in u:
+        if "GTX 10" in u or "GTX 9" in u or "GTX 16" in u and "1650" not in u and "1660" not in u:
+            return ("amd_rx580", False)
+        if "GTX 10" in u or "GTX 9" in u:
+            return ("amd_rx580", False)
+        return ("nvidia", True)
+    if "RADEON" in u or "AMD" in u or "RX " in u:
+        # RX 6000 / 7000 / 9000 = RDNA2+ (native mesh shaders)
+        if re.search(r"RX\s+[679]\d{3}", u) or "RDNA 2" in u or "RDNA 3" in u or "RDNA 4" in u:
+            return ("amd_rdna", True)
+        # RX 400 / 500 (RX 580, RX 570, RX 480), Vega, RX 5000 (RDNA1) -> no native mesh shaders
+        return ("amd_rx580", False)
+    return ("nvidia", True)
+
+
+def detect_hardware_profile() -> HardwareProfile:
+    """Detects primary discrete GPU (NVIDIA or AMD) and CPU instantaneously via Windows Registry."""
+    gpu = "NVIDIA GeForce RTX 3060"
+    cpu = "AMD Ryzen 5 5600GT"
+
+    try:
+        import winreg
+
+        names: List[str] = []
+        cls_path = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, cls_path) as base:
+            for idx in range(16):
+                try:
+                    sub = f"{idx:04d}"
+                    with winreg.OpenKey(base, sub) as k:
+                        desc, _ = winreg.QueryValueEx(k, "DriverDesc")
+                        if desc and str(desc).strip():
+                            names.append(str(desc).strip())
+                except OSError:
+                    continue
+        discrete = [n for n in names if re.search(r"(RTX|GTX|RX\s+\d|RADEON\s+PRO|ARC\s+[AB]\d)", n, re.I)]
+        if discrete:
+            gpu = discrete[0]
+        elif names:
+            gpu = names[0]
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
+            raw_cpu, _ = winreg.QueryValueEx(k, "ProcessorNameString")
+            cpu = re.sub(r"\s+with\s+Radeon.*$", "", str(raw_cpu).strip(), flags=re.IGNORECASE)
+    except Exception:
+        pass
+
+    rec_engine, mesh_ok = classify_gpu_engine(gpu)
+    return HardwareProfile(gpu_name=gpu, cpu_name=cpu, recommended_engine=rec_engine, mesh_native=mesh_ok)

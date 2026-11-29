@@ -1,0 +1,75 @@
+<#
+.SYNOPSIS
+Compila localmente os runtimes open-source do VIctory Engine Deck:
+  - v19: trustno1-coder/VIctory-NVIDIA (commit 829188e) + patch RTX 3060 v19 (HUD F3 colorido, CardCpu::Lazy, auto-trim 40s, NVMe OVERLAPPED)
+  - rx580: bymsec/victory-rx580 (branch rx580-main-fps, Compute+VS Mesh Emulation + Wave64 sem Mesh Shaders)
+Requer: Git, Rust 1.98.1 (rustup) e Visual Studio Build Tools (C++). Nenhum arquivo do jogo e incluido.
+#>
+param(
+    [ValidateSet('v19', 'rx580', 'ambos')]
+    [string]$Alvo = 'ambos',
+    [string]$CpuTarget = 'x86-64-v3'
+)
+
+$ErrorActionPreference = 'Stop'
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$workRoot = Join-Path $env:LOCALAPPDATA 'VictoryEngineDeck\build'
+New-Item -ItemType Directory -Force $workRoot | Out-Null
+
+function Build-V19 {
+    $src = Join-Path $workRoot 'VIctory-NVIDIA'
+    $patch = Join-Path $repoRoot 'patches\VIctory-NVIDIA-v2026.11.29.01-rtx3060-v19.patch'
+    if (-not (Test-Path $patch)) { throw "Patch nao encontrado: $patch" }
+
+    if (-not (Test-Path (Join-Path $src '.git'))) {
+        Write-Host 'Clonando trustno1-coder/VIctory-NVIDIA...'
+        git clone https://github.com/trustno1-coder/VIctory-NVIDIA.git $src
+    }
+    Push-Location $src
+    try {
+        git fetch origin --tags
+        git reset --hard 829188e
+        git clean -fd
+        git apply --whitespace=nowarn $patch
+        $env:RUSTFLAGS = "-C target-cpu=$CpuTarget"
+        Write-Host 'Compilando victory.exe (v19 turbo ThinLTO)...'
+        cargo build --profile turbo --bin victory
+        if ($LASTEXITCODE -ne 0) { throw 'Falha na compilacao v19' }
+        $dstDir = Join-Path $repoRoot 'bin-v19-pgo'
+        New-Item -ItemType Directory -Force $dstDir | Out-Null
+        Copy-Item -Force (Join-Path $src 'target\turbo\victory.exe') (Join-Path $dstDir 'victory.exe')
+        Write-Host "Pronto: $dstDir\victory.exe"
+    } finally {
+        Pop-Location
+    }
+}
+
+function Build-Rx580 {
+    $src = Join-Path $workRoot 'victory-rx580'
+    if (-not (Test-Path (Join-Path $src '.git'))) {
+        Write-Host 'Clonando bymsec/victory-rx580 (sem Mesh Shaders)...'
+        git clone --depth 1 --branch rx580-main-fps https://github.com/bymsec/victory-rx580.git $src
+    }
+    Push-Location $src
+    try {
+        git fetch origin rx580-main-fps --depth 1
+        git reset --hard FETCH_HEAD
+        $env:RUSTFLAGS = "-C target-cpu=$CpuTarget"
+        $env:CARGO_PROFILE_RELEASE_LTO = 'thin'
+        $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '16'
+        $env:CARGO_PROFILE_RELEASE_DEBUG = '0'
+        Write-Host 'Compilando victory-rx580.exe (Compute+VS Mesh Emulation)...'
+        cargo build --release --bin victory
+        if ($LASTEXITCODE -ne 0) { throw 'Falha na compilacao rx580' }
+        $dstDir = Join-Path $repoRoot 'bin-amd-rx580'
+        New-Item -ItemType Directory -Force $dstDir | Out-Null
+        Copy-Item -Force (Join-Path $src 'target\release\victory.exe') (Join-Path $dstDir 'victory-rx580.exe')
+        Write-Host "Pronto: $dstDir\victory-rx580.exe"
+    } finally {
+        Pop-Location
+    }
+}
+
+if ($Alvo -in @('v19', 'ambos')) { Build-V19 }
+if ($Alvo -in @('rx580', 'ambos')) { Build-Rx580 }
+Write-Host 'Compilacao finalizada! Use o botao DEPENDENCIAS no launcher para baixar D3D12Core.dll, DLSS e AMD FidelityFX.'
