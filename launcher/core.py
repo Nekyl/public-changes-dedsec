@@ -381,11 +381,26 @@ def build_victory_env(
     cfg: LauncherConfig,
     base_env: Optional[Dict[str, str]] = None,
     detected_vram_gib: float = 0.0,
+    detected_gpu_name: str = "",
+    detected_cpu_threads: int = 0,
+    detected_ram_gib: float = 0.0,
 ) -> Dict[str, str]:
-    """Builds the exact verified environment for NVIDIA RTX, AMD RDNA2+, or AMD RX 580 (No Mesh Shaders)."""
+    """Builds the exact verified environment for NVIDIA RTX, AMD RDNA2+, or AMD RX 580 (No Mesh Shaders).
+    Adapts threads, memory pools, and discrete GPU adapter selection across 6GB RTX 2060, 12GB RTX 3060,
+    high-core/32GB+ PCs (e.g. i9-14900K + RTX 5070), AMD RDNA2+, and AMD RX 580."""
     src = base_env if base_env is not None else dict(os.environ)
     env = {k: v for k, v in src.items() if not k.startswith("VICTORY_")}
     cooldown = str(max(10, int(cfg.mem_clean_interval_s)))
+
+    # Pin discrete GPU via VICTORY_ADAPTER when detected so hybrid Intel/AMD iGPUs (e.g. UHD 770 on i9-14900K)
+    # are NEVER accidentally selected over an RTX 5070 / RX 6600 / RX 580!
+    gpu_u = detected_gpu_name.upper()
+    is_discrete_gpu = bool(
+        detected_gpu_name
+        and re.search(r"(RTX|GTX|RX\s+\d|VEGA\s+\d|RADEON\s+VII|RADEON\s+PRO|R9\s+|ARC\s+[AB]\d)", gpu_u)
+    )
+    if is_discrete_gpu:
+        env["VICTORY_ADAPTER"] = detected_gpu_name
 
     if cfg.engine == "amd_rx580":
         # Verified bymsec/victory-rx580 (v0.2.0 simo-rx580 + rx580-main-fps) profile (RX 580 / Polaris / RDNA1 / GTX 10)
@@ -438,7 +453,7 @@ def build_victory_env(
             env["VICTORY_FIDELITYFX_DIR"] = str(ffx_dir)
         return env
 
-    # Shared v19-PGO base for NVIDIA RTX and AMD RDNA2+ (RX 6000 / 7000 / 9000)
+    # Shared v19-PGO / VIctory-NVIDIA base for NVIDIA RTX and AMD RDNA2+ (RX 6000 / 7000 / 9000)
     skip_posix = str(DEFAULT_SKIP_FILE).replace("\\", "/")
     is_amd = cfg.engine == "amd_rdna"
     sl_dir = resolve_streamline_dir(cfg)
@@ -447,10 +462,18 @@ def build_victory_env(
     has_ffx = (ffx_dir / "amd_fidelityfx_loader_dx12.dll").exists() or (ffx_dir / "amd_fidelityfx_upscaler_dx12.dll").exists()
     vram_tier = effective_vram_tier(cfg, detected_vram_gib)
 
-    buf_mb = "512" if vram_tier == "6gb" else ("1024" if vram_tier == "8gb" else "1536")
-    win_mb = "1024" if vram_tier == "6gb" else ("1536" if vram_tier == "8gb" else "2048")
-    bar_mb = "256" if vram_tier == "6gb" else ("512" if vram_tier == "8gb" else "768")
-    tex_max = "512" if vram_tier == "6gb" else "1024"
+    cpu_threads = detected_cpu_threads if detected_cpu_threads > 0 else (os.cpu_count() or 12)
+    ram_gib = detected_ram_gib if detected_ram_gib > 0.5 else query_system_ram()[1]
+    high_end_cpu = cpu_threads >= 16
+    high_ram = ram_gib >= 28.0
+    high_end_pc = high_end_cpu and high_ram and vram_tier == "12gb"
+
+    buf_mb = "512" if vram_tier == "6gb" else ("1024" if vram_tier == "8gb" else ("2048" if high_end_pc else "1536"))
+    win_mb = "1024" if vram_tier == "6gb" else ("1536" if vram_tier == "8gb" else ("3072" if high_end_pc else "2048"))
+    bar_mb = "256" if vram_tier == "6gb" else ("512" if vram_tier == "8gb" else ("1024" if high_end_pc else "768"))
+    tex_max = "512" if vram_tier == "6gb" else ("2048" if high_end_pc else "1024")
+    thin_threads = "8" if high_end_cpu else "4"
+    wide_threads = "6" if high_end_cpu else "4"
 
     env.update(
         {
@@ -459,7 +482,7 @@ def build_victory_env(
             "VICTORY_CACHE_DIR": cfg.active_cache_dir(),
             "VICTORY_DSTORAGE_CACHE_DIR": cfg.stream_cache_dir,
             "VICTORY_DSTORAGE_CACHE_MB": "20480",
-            "VICTORY_DSTORAGE_RAM_CACHE_MB": "128",
+            "VICTORY_DSTORAGE_RAM_CACHE_MB": "256" if high_ram else "128",
             "VICTORY_DSTORAGE_CACHE_VERIFY": "0",
             "VICTORY_DSTORAGE_IO_CONCURRENCY": "4",
             "VICTORY_DSTORAGE_ELEVATOR": "1",
@@ -482,7 +505,7 @@ def build_victory_env(
             "VICTORY_SAMPLED_MARKS": "1",
             "VICTORY_CARD_CPU_LAZY": "1",
             "VICTORY_CARD_CPU_HEAP": "1",
-            "VICTORY_WS_TRIM_MB": str(cfg.mem_clean_threshold_mb) if cfg.mem_clean_enabled else "0",
+            "VICTORY_WS_TRIM_MB": "0" if high_ram else (str(cfg.mem_clean_threshold_mb) if cfg.mem_clean_enabled else "0"),
             "VICTORY_WS_TRIM_COOLDOWN_S": cooldown,
             "VICTORY_COMMIT_FLOOR_MB": "1024",
             "VICTORY_COMMIT_GROWTH": "1",
@@ -493,8 +516,8 @@ def build_victory_env(
             "VICTORY_SEND_BAR": "0",
             "VICTORY_WINDOW_GROW": "0",
             "VICTORY_TEXTURE_MAX": tex_max,
-            "VICTORY_KEEP_FREED": "0",
-            "VICTORY_SPARE_SCALE": "1",
+            "VICTORY_KEEP_FREED": "1" if high_ram else "0",
+            "VICTORY_SPARE_SCALE": "0" if high_ram else "1",
             "VICTORY_PROCESS_MEMORY": "0",
             "VICTORY_ALLOCATOR_TRIM": "1",
             "VICTORY_BUDGET_PACK": "1",
@@ -505,16 +528,16 @@ def build_victory_env(
             "VICTORY_FLUSH_SIFT": "1",
             "VICTORY_FRONT_SIFT": "1",
             "VICTORY_THIN": "1",
-            "VICTORY_THIN_THREADS": "4",
+            "VICTORY_THIN_THREADS": thin_threads,
             "VICTORY_ASK_EARLY": "2",
             "VICTORY_RECHECK_SOON": "0",
             "VICTORY_INDIRECT_MERGE": "1",
-            "VICTORY_JOIN_PARTS": "16",
+            "VICTORY_JOIN_PARTS": "8" if high_end_cpu else "16",
             "VICTORY_JOIN_LISTS": "96",
             "VICTORY_RELAY": "2",
             "VICTORY_RELAY_COPY": "1",
             "VICTORY_WIDE_BACK": "1",
-            "VICTORY_WIDE_THREADS": "4",
+            "VICTORY_WIDE_THREADS": wide_threads,
             "VICTORY_CARD_REHASH_RUNS": "1",
             "VICTORY_JOIN_COPIES": "1",
             "VICTORY_CARD_STEPS": "2",
@@ -523,18 +546,20 @@ def build_victory_env(
             "VICTORY_UPLOAD_AHEAD": "1",
             "VICTORY_SHOW_AFTER": "1",
             "VICTORY_MAP_THREADS": "1",
+            "VICTORY_TEXSPK_PASS_MS": "8",
             "VICTORY_PASSES_HOT": "1",
-            "VICTORY_HELPER_PRIORITY": "0",
+            # Above-normal helper priority prevents Intel hybrid E-core starvation (e.g. i9-14900K)
+            "VICTORY_HELPER_PRIORITY": "1" if high_end_cpu else "0",
             "VICTORY_WC_NO_BACK": "1",
             "VICTORY_WC_NO_BACK_MIN_KB": "1024",
             "VICTORY_SOFT_VIEWS": "copies",
             "VICTORY_TEXTURE_POOL": "1",
             "VICTORY_RIPE_BLOCKS": "0",
             "VICTORY_TEXTURE_NO_WAIT": "1",
-            "VICTORY_TEXTURE_CATCHUP": "0",
+            "VICTORY_TEXTURE_CATCHUP": "1" if high_end_pc else "0",
             "VICTORY_TEXTURE_STAGE_MS": "24",
             "VICTORY_LEVELS_ON_DEMAND": "0",
-            "VICTORY_PRELUDE_UPLOADS": "0",
+            "VICTORY_PRELUDE_UPLOADS": "1" if high_end_pc else "0",
             "VICTORY_SHOW_NEW_LATER": "1",
             "VICTORY_POOL_SMALL": "0",
             "VICTORY_TABLED_REREAD": "1",
@@ -544,7 +569,7 @@ def build_victory_env(
             "VICTORY_SPANS_QUICK": "1",
             "VICTORY_SYNC_FINE": "1",
             "VICTORY_HEAP_SYNC_AT_SUBMIT": "1",
-            "VICTORY_SLOT_EVICT": "0",
+            "VICTORY_SLOT_EVICT": "1" if high_end_pc else "0",
             "VICTORY_SAMPLED_EVICT": "0",
             "VICTORY_LAZY_COMPARE_MB": "64",
             "VICTORY_LAZY_NARROW": "1",
@@ -556,7 +581,7 @@ def build_victory_env(
             "VICTORY_RT_SKIP_DEAD": "1",
             "VICTORY_RT_SKIP_GATHER_COPY": "1",
             "VICTORY_SEND_BESIDE": "1",
-            "VICTORY_GUARD_REST": "20000",
+            "VICTORY_GUARD_REST": "3000" if high_end_cpu else "20000",
             "VICTORY_LAND_SKIP": "1",
             "VICTORY_PICKED_WRITES": "1",
         }

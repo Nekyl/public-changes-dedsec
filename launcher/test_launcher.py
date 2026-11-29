@@ -122,11 +122,27 @@ class EngineDeckTests(unittest.TestCase):
         self.assertIn("VICTORY_FIDELITYFX_DIR", nv_fg_env)
 
         # Auto 6 GB VRAM budget for RTX 2060 6 GB prevents 0x80000003 OOM crashes
-        rtx2060_env = build_victory_env(LauncherConfig(engine="nvidia"), base_env={}, detected_vram_gib=6.0)
+        rtx2060_env = build_victory_env(
+            LauncherConfig(engine="nvidia"), base_env={}, detected_vram_gib=6.0, detected_gpu_name="NVIDIA GeForce RTX 2060", detected_cpu_threads=12, detected_ram_gib=16.0
+        )
         self.assertEqual(rtx2060_env["VICTORY_CARD_BUFFERS_MB"], "512")
         self.assertEqual(rtx2060_env["VICTORY_CARD_WINDOWS_MB"], "1024")
         self.assertEqual(rtx2060_env["VICTORY_TEXTURE_MAX"], "512")
         self.assertEqual(rtx2060_env["VICTORY_WINDOW_MAX"], "1280x720")
+        self.assertEqual(rtx2060_env["VICTORY_ADAPTER"], "NVIDIA GeForce RTX 2060")
+
+        # High-end PC (i9-14900K 32t + RTX 5070 12GB + 32GB RAM) gets full upstream throughput & discrete GPU pin!
+        rtx5070_env = build_victory_env(
+            LauncherConfig(engine="nvidia"), base_env={}, detected_vram_gib=12.0, detected_gpu_name="NVIDIA GeForce RTX 5070", detected_cpu_threads=32, detected_ram_gib=32.0
+        )
+        self.assertEqual(rtx5070_env["VICTORY_ADAPTER"], "NVIDIA GeForce RTX 5070")
+        self.assertEqual(rtx5070_env["VICTORY_THIN_THREADS"], "8")
+        self.assertEqual(rtx5070_env["VICTORY_WIDE_THREADS"], "6")
+        self.assertEqual(rtx5070_env["VICTORY_HELPER_PRIORITY"], "1")
+        self.assertEqual(rtx5070_env["VICTORY_KEEP_FREED"], "1")
+        self.assertEqual(rtx5070_env["VICTORY_WS_TRIM_MB"], "0")
+        self.assertEqual(rtx5070_env["VICTORY_CARD_BUFFERS_MB"], "2048")
+        self.assertEqual(rtx5070_env["VICTORY_TEXTURE_MAX"], "2048")
 
         deps = inspect_dependencies(cfg)
         self.assertEqual(len(deps), 6)

@@ -697,12 +697,16 @@ class VictoryEngineDeckApp:
             elif not game_ok:
                 self.canvas.itemconfigure(self.dot_status, fill=C_AMBER)
                 self.canvas.itemconfigure(self.txt_status, text="Pasta do jogo inválida")
-                self.canvas.itemconfigure(self.txt_status_hint, text="Clique em ALTERAR e aponte a pasta de game_scarlett_master.exe.")
+                self.canvas.itemconfigure(self.txt_status_hint, text="Clique em ALTERAR! e aponte a pasta de game_scarlett_master.exe.")
+            elif not self.cache_status.is_warm:
+                self.canvas.itemconfigure(self.dot_status, fill=C_AMBER)
+                self.canvas.itemconfigure(self.txt_status, text="Cache frio (1–2 FPS se pular)")
+                self.canvas.itemconfigure(self.txt_status_hint, text="Clique em PRE-COMPILAR TUDO antes de jogar p/ evitar travamento.")
             else:
                 self.canvas.itemconfigure(self.dot_status, fill=C_GREEN)
                 self.canvas.itemconfigure(self.txt_status, text="Pronto para iniciar")
                 hint = (
-                    "Modo RX 580: não exige Mesh Shaders. Recomenda-se aquecer shaders antes."
+                    "Modo RX 580: não exige Mesh Shaders. Cache pré-aquecido!"
                     if eng == "amd_rx580"
                     else f"Cache pronto · F3 alterna HUD · Auto-trim a cada {self.cfg.mem_clean_interval_s}s."
                 )
@@ -784,14 +788,19 @@ class VictoryEngineDeckApp:
 
         if self.cfg.mem_clean_enabled:
             if game_running:
-                self.canvas.itemconfigure(self.txt_mem_status, text=f"Ativa ({interval}s) · Próxima limpeza em {remaining}s")
-                if elapsed >= interval:
+                ram_under_pressure = pct >= 78 or free_g < 5.0
+                if ram_under_pressure:
+                    self.canvas.itemconfigure(self.txt_mem_status, text=f"Ativa ({interval}s) · Próxima limpeza em {remaining}s")
+                    if elapsed >= interval:
+                        self.last_trim_at = time.monotonic()
+                        pid = self.game_proc.pid if self.game_proc else None
+                        threading.Thread(target=self._run_trim_async, args=([pid] if pid else None, True), daemon=True).start()
+                else:
                     self.last_trim_at = time.monotonic()
-                    pid = self.game_proc.pid if self.game_proc else None
-                    threading.Thread(target=self._run_trim_async, args=([pid] if pid else None, True), daemon=True).start()
+                    self.canvas.itemconfigure(self.txt_mem_status, text=f"Em espera ({free_g:.1f} GiB livres · limpa acima de 78%)")
             else:
                 self.last_trim_at = time.monotonic()
-                self.canvas.itemconfigure(self.txt_mem_status, text=f"Armada · limpa a cada {interval}s durante o jogo")
+                self.canvas.itemconfigure(self.txt_mem_status, text=f"Armada · limpa a cada {interval}s sob uso de RAM")
         else:
             self.canvas.itemconfigure(self.txt_mem_status, text="Desligada — clique em AUTO para ativar")
 
@@ -926,7 +935,25 @@ class VictoryEngineDeckApp:
         for note in ensure_seeded_dirs(self.cfg):
             self._log(note)
 
-        env = build_victory_env(self.cfg, detected_vram_gib=self.hw.vram_gib)
+        # Warn if shader/pipeline cache is completely cold (prevents 1–2 FPS live shader compilation!)
+        self.cache_status = inspect_cache_status(self.cfg.active_cache_dir(), self.cfg.stream_cache_dir)
+        if not self.cache_status.is_warm:
+            ans = messagebox.askyesnocancel(
+                "Cache de Shaders Frio (aviso de FPS)",
+                "O cache de shaders e pipelines desta GPU ainda está VAZIO!\n\n"
+                "Abrir o jogo sem pré-compilar faz o FPS ficar em 1–2 FPS (mesmo em i9 + RTX 5070) "
+                "enquanto compila milhares de shaders durante o jogo.\n\n"
+                "• SIM: rodar PRÉ-COMPILAR TUDO agora (recomendado)\n"
+                "• NÃO: abrir o jogo mesmo assim\n"
+                "• CANCELAR: voltar ao launcher",
+            )
+            if ans is None:
+                return
+            if ans is True:
+                self._start_warm_job("preload")
+                return
+
+        env = build_victory_env(self.cfg, detected_vram_gib=self.hw.vram_gib, detected_gpu_name=self.hw.gpu_name)
         argv = build_command(self.cfg, "play")
         try:
             self.game_log_fh = self.game_log_path.open("w", encoding="utf-8", errors="replace")
@@ -981,7 +1008,7 @@ class VictoryEngineDeckApp:
 
         labels = {"shaders": "Aquecendo Shaders...", "warm": "Aquecendo Pipelines...", "preload": "Pré-compilando Shaders + Pipelines..."}
         self.job_progress = PreloadProgress(action=action, stage=labels.get(action, "Processando..."))
-        env = build_victory_env(self.cfg)
+        env = build_victory_env(self.cfg, detected_vram_gib=self.hw.vram_gib, detected_gpu_name=self.hw.gpu_name)
         argv = build_command(self.cfg, action)
         self._log(f"[{ENGINE_META[self.cfg.engine]['name']}] Executando: {Path(exe).name} {' '.join(argv[1:3])}")
 
