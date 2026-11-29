@@ -114,11 +114,19 @@ class EngineDeckTests(unittest.TestCase):
 
     def test_dependencies_and_updater_metadata(self) -> None:
         cfg = LauncherConfig()
-        # NVIDIA FSR 3 FrameGen must also export VICTORY_FIDELITYFX_DIR
+        # NVIDIA FSR 3 FrameGen must export VICTORY_FSR_FRAMEGEN=1 + VICTORY_FIDELITYFX_DIR (and NOT DLSS FG)
         cfg.framegen = "fsr"
         nv_fg_env = build_victory_env(cfg, base_env={})
-        self.assertEqual(nv_fg_env["VICTORY_FRAMEGEN_BACKEND"], "fsr")
+        self.assertEqual(nv_fg_env["VICTORY_FSR_FRAMEGEN"], "1")
+        self.assertEqual(nv_fg_env["VICTORY_FRAMEGEN"], "0")
         self.assertIn("VICTORY_FIDELITYFX_DIR", nv_fg_env)
+
+        # Auto 6 GB VRAM budget for RTX 2060 6 GB prevents 0x80000003 OOM crashes
+        rtx2060_env = build_victory_env(LauncherConfig(engine="nvidia"), base_env={}, detected_vram_gib=6.0)
+        self.assertEqual(rtx2060_env["VICTORY_CARD_BUFFERS_MB"], "512")
+        self.assertEqual(rtx2060_env["VICTORY_CARD_WINDOWS_MB"], "1024")
+        self.assertEqual(rtx2060_env["VICTORY_TEXTURE_MAX"], "512")
+        self.assertEqual(rtx2060_env["VICTORY_WINDOW_MAX"], "1280x720")
 
         deps = inspect_dependencies(cfg)
         self.assertEqual(len(deps), 6)

@@ -32,22 +32,29 @@ def _first_existing(*candidates: Path, fallback: Path) -> Path:
 
 
 def resolve_fidelityfx_dir(cfg: "LauncherConfig") -> Path:
-    """Resolves the AMD FidelityFX SDK directory dynamically from config (checking both engine folders)."""
+    """Resolves the AMD FidelityFX SDK directory dynamically from config (checking engine folders and %LOCALAPPDATA%\\victory)."""
     rx_dir = Path(cfg.rx580_exe).parent / "fidelityfx"
     nv_dir = Path(cfg.victory_exe).parent / "fidelityfx"
-    for cand in (rx_dir, nv_dir, DEFAULT_RX580_FFX_DIR):
-        if (cand / "amd_fidelityfx_loader_dx12.dll").exists():
+    victory_home_amd = LOCAL_APPDATA / "victory" / "amd-fidelityfx"
+    for cand in (rx_dir, nv_dir, victory_home_amd, DEFAULT_RX580_FFX_DIR):
+        if (cand / "amd_fidelityfx_loader_dx12.dll").exists() or (cand / "amd_fidelityfx_upscaler_dx12.dll").exists():
             return cand
     return rx_dir
 
 
 def resolve_streamline_dir(cfg: "LauncherConfig") -> Path:
-    """Resolves NVIDIA Streamline/DLSS directory dynamically from config."""
+    """Resolves NVIDIA Streamline/DLSS directory dynamically — includes %LOCALAPPDATA%\\victory\\nvidia-sdk\\Streamline\\bin\\x64
+    where `victory.exe get-dlss` actually saves NVIDIA's DLLs!"""
+    victory_home_sl = LOCAL_APPDATA / "victory" / "nvidia-sdk" / "Streamline" / "bin" / "x64"
+    beside_sdk_sl = Path(cfg.victory_exe).parent / "nvidia-sdk" / "Streamline" / "bin" / "x64"
     local_sl = Path(cfg.victory_exe).parent / "streamline"
-    for cand in (local_sl, DEFAULT_STREAMLINE_DIR):
-        if (cand / "nvngx_dlss.dll").exists():
+    for cand in (victory_home_sl, beside_sdk_sl, local_sl, DEFAULT_STREAMLINE_DIR):
+        if (cand / "sl.interposer.dll").exists() and (cand / "nvngx_dlss.dll").exists():
             return cand
-    return DEFAULT_STREAMLINE_DIR if DEFAULT_STREAMLINE_DIR.exists() else local_sl
+    for cand in (victory_home_sl, beside_sdk_sl, local_sl, DEFAULT_STREAMLINE_DIR):
+        if (cand / "sl.interposer.dll").exists():
+            return cand
+    return victory_home_sl
 
 
 DEFAULT_GAME_DIR = _first_existing(
@@ -261,6 +268,7 @@ class LauncherConfig:
     fps_max: str = "60"
     hud_panel: bool = True
     shader_banner: bool = True
+    vram_mode: str = "auto"  # "auto" | "6gb" | "8gb" | "12gb"
     # AMD RDNA2+ options
     amd_vram_safe: bool = False
     # AMD RX 580 / No-Mesh-Shader options
@@ -355,7 +363,25 @@ class LauncherConfig:
             return cls()
 
 
-def build_victory_env(cfg: LauncherConfig, base_env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+def effective_vram_tier(cfg: LauncherConfig, detected_vram_gib: float = 0.0) -> str:
+    """Returns `'6gb'`, `'8gb'`, or `'12gb'` VRAM budget tier for NVIDIA/RDNA2+."""
+    if cfg.engine == "amd_rdna" and cfg.amd_vram_safe:
+        return "8gb"
+    if cfg.vram_mode in ("6gb", "8gb", "12gb"):
+        return cfg.vram_mode
+    if detected_vram_gib > 0.5:
+        if detected_vram_gib <= 6.5:
+            return "6gb"
+        if detected_vram_gib <= 8.5:
+            return "8gb"
+    return "12gb"
+
+
+def build_victory_env(
+    cfg: LauncherConfig,
+    base_env: Optional[Dict[str, str]] = None,
+    detected_vram_gib: float = 0.0,
+) -> Dict[str, str]:
     """Builds the exact verified environment for NVIDIA RTX, AMD RDNA2+, or AMD RX 580 (No Mesh Shaders)."""
     src = base_env if base_env is not None else dict(os.environ)
     env = {k: v for k, v in src.items() if not k.startswith("VICTORY_")}
@@ -416,23 +442,31 @@ def build_victory_env(cfg: LauncherConfig, base_env: Optional[Dict[str, str]] = 
     skip_posix = str(DEFAULT_SKIP_FILE).replace("\\", "/")
     is_amd = cfg.engine == "amd_rdna"
     sl_dir = resolve_streamline_dir(cfg)
+    has_sl = (sl_dir / "sl.interposer.dll").exists()
     ffx_dir = resolve_fidelityfx_dir(cfg)
+    has_ffx = (ffx_dir / "amd_fidelityfx_loader_dx12.dll").exists() or (ffx_dir / "amd_fidelityfx_upscaler_dx12.dll").exists()
+    vram_tier = effective_vram_tier(cfg, detected_vram_gib)
+
+    buf_mb = "512" if vram_tier == "6gb" else ("1024" if vram_tier == "8gb" else "1536")
+    win_mb = "1024" if vram_tier == "6gb" else ("1536" if vram_tier == "8gb" else "2048")
+    bar_mb = "256" if vram_tier == "6gb" else ("512" if vram_tier == "8gb" else "768")
+    tex_max = "512" if vram_tier == "6gb" else "1024"
 
     env.update(
         {
             "VICTORY_GAME_DIR": cfg.game_dir,
             "VICTORY_DATA_DIR": cfg.data_dir,
             "VICTORY_CACHE_DIR": cfg.active_cache_dir(),
-            "VICTORY_STREAMLINE_DIR": str(sl_dir),
             "VICTORY_DSTORAGE_CACHE_DIR": cfg.stream_cache_dir,
             "VICTORY_DSTORAGE_CACHE_MB": "20480",
             "VICTORY_DSTORAGE_RAM_CACHE_MB": "128",
             "VICTORY_DSTORAGE_CACHE_VERIFY": "0",
             "VICTORY_DSTORAGE_IO_CONCURRENCY": "4",
             "VICTORY_DSTORAGE_ELEVATOR": "1",
-            "VICTORY_DLSS": "0" if (is_amd or cfg.dlss_mode == "off") else "1",
+            "VICTORY_DLSS": "0" if (is_amd or cfg.dlss_mode == "off" or not has_sl) else "1",
             "VICTORY_DLSS_MODE": "performance" if cfg.dlss_mode == "off" else cfg.dlss_mode,
-            "VICTORY_FRAMEGEN": "0" if cfg.framegen == "off" else "1",
+            "VICTORY_FRAMEGEN": "1" if (cfg.framegen == "dlss" and not is_amd and has_sl) else "0",
+            "VICTORY_FSR_FRAMEGEN": "1" if (cfg.framegen == "fsr" and has_ffx) else "0",
             "VICTORY_FPS_MAX": str(cfg.fps_max),
             "VICTORY_MAX_ANISO": "4",
             "VICTORY_LOG": "warn",
@@ -452,13 +486,13 @@ def build_victory_env(cfg: LauncherConfig, base_env: Optional[Dict[str, str]] = 
             "VICTORY_WS_TRIM_COOLDOWN_S": cooldown,
             "VICTORY_COMMIT_FLOOR_MB": "1024",
             "VICTORY_COMMIT_GROWTH": "1",
-            "VICTORY_CARD_BUFFERS_MB": "1024" if (is_amd and cfg.amd_vram_safe) else "1536",
+            "VICTORY_CARD_BUFFERS_MB": buf_mb,
             "VICTORY_CARD_BUFFERS_MIN_KB": "64",
-            "VICTORY_CARD_WINDOWS_MB": "1536" if (is_amd and cfg.amd_vram_safe) else "2048",
-            "VICTORY_WINDOWS_BAR_MB": "512" if (is_amd and cfg.amd_vram_safe) else "768",
+            "VICTORY_CARD_WINDOWS_MB": win_mb,
+            "VICTORY_WINDOWS_BAR_MB": bar_mb,
             "VICTORY_SEND_BAR": "0",
             "VICTORY_WINDOW_GROW": "0",
-            "VICTORY_TEXTURE_MAX": "1024",
+            "VICTORY_TEXTURE_MAX": tex_max,
             "VICTORY_KEEP_FREED": "0",
             "VICTORY_SPARE_SCALE": "1",
             "VICTORY_PROCESS_MEMORY": "0",
@@ -530,24 +564,20 @@ def build_victory_env(cfg: LauncherConfig, base_env: Optional[Dict[str, str]] = 
 
     if DEFAULT_SKIP_FILE.exists():
         env["VICTORY_LEAVE_OUT"] = f"@{skip_posix}"
+    if has_sl:
+        env["VICTORY_STREAMLINE_DIR"] = str(sl_dir)
+    if vram_tier == "6gb" or (is_amd and cfg.amd_vram_safe):
+        env["VICTORY_WINDOW_MAX"] = "1280x720"
+        env["VICTORY_DISPLAY_MODE"] = "1280x720"
 
     if is_amd:
-        if (ffx_dir / "amd_fidelityfx_loader_dx12.dll").exists():
+        if has_ffx:
             env["VICTORY_FIDELITYFX_DIR"] = str(ffx_dir)
-        if cfg.amd_vram_safe:
-            env["VICTORY_WINDOW_MAX"] = "1280x720"
-            env["VICTORY_DISPLAY_MODE"] = "1280x720"
-        if cfg.framegen == "fsr":
-            env["VICTORY_FRAMEGEN_BACKEND"] = "fsr"
     else:
-        if cfg.dlss_preset != "auto":
+        if cfg.dlss_preset != "auto" and has_sl:
             env["VICTORY_DLSS_PRESET"] = cfg.dlss_preset
-        if cfg.framegen == "fsr":
-            env["VICTORY_FRAMEGEN_BACKEND"] = "fsr"
-            if (ffx_dir / "amd_fidelityfx_loader_dx12.dll").exists():
-                env["VICTORY_FIDELITYFX_DIR"] = str(ffx_dir)
-        elif cfg.framegen == "dlss":
-            env["VICTORY_FRAMEGEN_BACKEND"] = "dlss"
+        if cfg.framegen == "fsr" and has_ffx:
+            env["VICTORY_FIDELITYFX_DIR"] = str(ffx_dir)
     return env
 
 
@@ -871,6 +901,16 @@ def query_system_ram() -> Tuple[float, float, float, int]:
     return (max(0.0, total - free), total, free, int(stat.dwMemoryLoad))
 
 
+def query_commit_limit_gib() -> Tuple[float, float]:
+    """Returns `(total_commit_limit_gib, avail_commit_gib)` from Windows GlobalMemoryStatusEx."""
+    stat = _MEMORYSTATUSEX()
+    stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+        return (0.0, 0.0)
+    gib = float(1 << 30)
+    return (stat.ullTotalPageFile / gib, stat.ullAvailPageFile / gib)
+
+
 def query_process_ram(pid: int) -> Optional[Tuple[float, float]]:
     """Returns `(working_set_gib, private_commit_gib)` for a PID."""
     k32 = ctypes.windll.kernel32
@@ -971,6 +1011,7 @@ class HardwareProfile:
     cpu_name: str = "CPU x64"
     recommended_engine: str = "nvidia"
     mesh_native: bool = True
+    vram_gib: float = 0.0
 
 
 def classify_gpu_engine(gpu_name: str) -> Tuple[str, bool]:
@@ -994,14 +1035,15 @@ def classify_gpu_engine(gpu_name: str) -> Tuple[str, bool]:
 
 
 def detect_hardware_profile() -> HardwareProfile:
-    """Detects primary discrete GPU (NVIDIA or AMD) and CPU instantaneously via Windows Registry."""
+    """Detects primary discrete GPU (NVIDIA or AMD), its VRAM, and CPU instantaneously via Windows Registry."""
     gpu = "GPU DirectX 12"
     cpu = "CPU x64"
+    vram_gib = 0.0
 
     try:
         import winreg
 
-        names: List[str] = []
+        adapters: List[Tuple[str, float]] = []
         cls_path = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, cls_path) as base:
             for idx in range(16):
@@ -1009,15 +1051,26 @@ def detect_hardware_profile() -> HardwareProfile:
                     sub = f"{idx:04d}"
                     with winreg.OpenKey(base, sub) as k:
                         desc, _ = winreg.QueryValueEx(k, "DriverDesc")
-                        if desc and str(desc).strip():
-                            names.append(str(desc).strip())
+                        if not desc or not str(desc).strip():
+                            continue
+                        mem_gib = 0.0
+                        for field in ("HardwareInformation.qwMemorySize", "HardwareInformation.MemorySize"):
+                            try:
+                                val, _ = winreg.QueryValueEx(k, field)
+                                if isinstance(val, bytes):
+                                    val = int.from_bytes(val, "little")
+                                mem_gib = round(int(val) / (1024 ** 3), 1)
+                                break
+                            except OSError:
+                                continue
+                        adapters.append((str(desc).strip(), mem_gib))
                 except OSError:
                     continue
-        discrete = [n for n in names if re.search(r"(RTX|GTX|RX\s+\d|VEGA\s+\d|RADEON\s+VII|RADEON\s+PRO|R9\s+|ARC\s+[AB]\d)", n, re.I)]
+        discrete = [(n, m) for (n, m) in adapters if re.search(r"(RTX|GTX|RX\s+\d|VEGA\s+\d|RADEON\s+VII|RADEON\s+PRO|R9\s+|ARC\s+[AB]\d)", n, re.I)]
         if discrete:
-            gpu = discrete[0]
-        elif names:
-            gpu = names[0]
+            gpu, vram_gib = discrete[0]
+        elif adapters:
+            gpu, vram_gib = adapters[0]
 
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0") as k:
             raw_cpu, _ = winreg.QueryValueEx(k, "ProcessorNameString")
@@ -1026,4 +1079,4 @@ def detect_hardware_profile() -> HardwareProfile:
         pass
 
     rec_engine, mesh_ok = classify_gpu_engine(gpu)
-    return HardwareProfile(gpu_name=gpu, cpu_name=cpu, recommended_engine=rec_engine, mesh_native=mesh_ok)
+    return HardwareProfile(gpu_name=gpu, cpu_name=cpu, recommended_engine=rec_engine, mesh_native=mesh_ok, vram_gib=vram_gib)

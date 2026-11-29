@@ -171,7 +171,7 @@ def inspect_dependencies(cfg: LauncherConfig) -> List[DependencyItem]:
             name="NVIDIA Streamline + DLSS 4 (RTX)",
             description="Upscaling DLSS Preset K oficial da NVIDIA (apenas placas RTX).",
             installed=dlss_ok,
-            detail=f"Instalado em {sl_dir.name}" if dlss_ok else "Ausente (necessário p/ DLSS em RTX)",
+            detail=f"Instalado ({sl_dir.parent.name}\\{sl_dir.name})" if dlss_ok else "Ausente (necessário p/ DLSS em RTX)",
             optional=(cfg.engine != "nvidia"),
         )
     )
@@ -411,10 +411,10 @@ def install_dependency(
             nv_exe = Path(cfg.victory_exe)
             if not _is_valid_pe(nv_exe):
                 return (False, "Baixe o Runtime VIctory (victory.exe) primeiro para instalar o DLSS.")
-            sl_dir = resolve_streamline_dir(cfg)
-            sl_dir.mkdir(parents=True, exist_ok=True)
             log("Baixando NVIDIA Streamline + DLSS oficial (~70 MB) via victory.exe get-dlss...")
-            env = dict(os.environ, VICTORY_STREAMLINE_DIR=str(sl_dir))
+            # Do NOT override VICTORY_STREAMLINE_DIR here: victory.exe get-dlss writes to
+            # %LOCALAPPDATA%\victory\nvidia-sdk\Streamline\bin\x64 which resolve_streamline_dir() checks first!
+            env = {k: v for k, v in os.environ.items() if k != "VICTORY_STREAMLINE_DIR"}
             proc = subprocess.run(
                 [str(nv_exe), "get-dlss"],
                 cwd=str(nv_exe.parent),
@@ -424,10 +424,14 @@ def install_dependency(
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                timeout=300,
             )
             if proc.returncode != 0:
                 return (False, f"victory get-dlss falhou: {(proc.stderr or proc.stdout).strip()[:160]}")
-            return (True, "NVIDIA Streamline + DLSS baixados com sucesso!")
+            sl_dir = resolve_streamline_dir(cfg)
+            if _is_valid_pe(sl_dir / "sl.interposer.dll") and _is_valid_pe(sl_dir / "nvngx_dlss.dll"):
+                return (True, f"NVIDIA Streamline + DLSS prontos em {sl_dir}!")
+            return (False, f"get-dlss terminou, mas sl.interposer.dll/nvngx_dlss.dll não encontrados em {sl_dir}.")
 
         if key == "amd_fsr":
             # Always stage into rx580's fidelityfx/ so all 3 engines resolve the exact same folder

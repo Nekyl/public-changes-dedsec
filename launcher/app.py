@@ -48,6 +48,7 @@ from core import (
     ensure_seeded_dirs,
     find_runtime_pids,
     inspect_cache_status,
+    query_commit_limit_gib,
     query_process_ram,
     query_system_ram,
     trim_working_set,
@@ -212,6 +213,7 @@ class VictoryEngineDeckApp:
         self.cache_status = inspect_cache_status(self.cfg.active_cache_dir(), self.cfg.stream_cache_dir)
 
         self.game_proc: Optional[subprocess.Popen[str]] = None
+        self.game_started_at: float = 0.0
         self.game_log_path: Path = Path(__file__).resolve().parent / "last-game.log"
         self.game_log_fh: Optional[object] = None
         self.job_proc: Optional[subprocess.Popen[str]] = None
@@ -484,10 +486,14 @@ class VictoryEngineDeckApp:
         self.hw = hw
         self.canvas.itemconfigure(self.txt_hw_gpu, text=hw.gpu_name)
         self.canvas.itemconfigure(self.txt_hw_cpu, text=hw.cpu_name)
+        vram_tag = f" · {hw.vram_gib:.0f}GB" if hw.vram_gib >= 1.0 else ""
         if hw.mesh_native:
-            self.canvas.itemconfigure(self.txt_hw_mesh, text="Mesh Shaders: NATIVO (OK)", fill=C_GREEN)
+            if 0.5 < hw.vram_gib <= 6.5:
+                self.canvas.itemconfigure(self.txt_hw_mesh, text=f"Mesh OK{vram_tag} (6GB Seguro)", fill=C_AMBER)
+            else:
+                self.canvas.itemconfigure(self.txt_hw_mesh, text=f"Mesh Shaders: OK{vram_tag}", fill=C_GREEN)
         else:
-            self.canvas.itemconfigure(self.txt_hw_mesh, text="Sem Mesh -> Use modo RX 580", fill=C_AMBER)
+            self.canvas.itemconfigure(self.txt_hw_mesh, text=f"Sem Mesh{vram_tag} -> RX 580", fill=C_AMBER)
 
     def _log(self, msg: str) -> None:
         stamp = time.strftime("%H:%M:%S")
@@ -746,6 +752,7 @@ class VictoryEngineDeckApp:
                     pass
                 self.game_log_fh = None
             u32 = rc & 0xFFFFFFFF if rc is not None else 0
+            ran_s = time.monotonic() - self.game_started_at if self.game_started_at > 0 else 999.0
             self._log(f"Jogo encerrado (código {rc}).")
             if rc and rc != 0:
                 diag = self._extract_crash_hint()
@@ -753,6 +760,10 @@ class VictoryEngineDeckApp:
                     self._log(f"Detalhe: {diag}")
                 if u32 == 0xE06D7363:
                     self._log("Dica: 0xE06D7363 = erro DX12/C++. Atualize D3D12Core.dll 1.620.2 em DEPENDÊNCIAS.")
+                elif u32 == 0x80000003:
+                    self._log("Dica: 0x80000003 = memória virtual/VRAM insuficiente (veja o aviso).")
+                if ran_s < 30.0:
+                    self._show_crash_dialog(rc, u32, diag)
             self._refresh_ui()
 
         used_g, total_g, free_g, pct = query_system_ram()
@@ -821,11 +832,51 @@ class VictoryEngineDeckApp:
             lines = [ln.strip() for ln in self.game_log_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
             for ln in reversed(lines[-40:]):
                 low = ln.lower()
-                if any(tok in low for tok in ("title said:", "error:", "unhandled exception", "refused", "failed", "panic")):
+                if any(tok in low for tok in ("title said:", "error:", "unhandled exception", "refused", "failed", "panic", "os error")):
                     return ln
             return lines[-1] if lines else ""
         except Exception:
             return ""
+
+    def _show_crash_dialog(self, rc: int, u32: int, diag: str) -> None:
+        """Shows an actionable diagnosis popup when the game crashes within 30s of startup."""
+        commit_tot, commit_avail = query_commit_limit_gib()
+        tail_txt = ""
+        try:
+            if self.game_log_path.exists():
+                lines = [ln.strip() for ln in self.game_log_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+                tail_txt = "\n".join(lines[-5:])
+        except Exception:
+            pass
+
+        if u32 == 0x80000003:
+            cause = (
+                f"Código {rc} (0x80000003 — Falha de alocação de memória virtual / VRAM).\n\n"
+                f"• Memória virtual (Commit) do Windows: {commit_avail:.1f} GiB livres de {commit_tot:.1f} GiB.\n"
+                "  O GTA VI precisa de pelo menos 24–32 GB de Memória Virtual (RAM + Arquivo de Paginação).\n"
+                "  Se estiver baixo, aumente o Arquivo de Paginação do Windows e feche navegador/Discord.\n"
+                f"• GPU detectada: {self.hw.gpu_name}" + (f" ({self.hw.vram_gib:.0f} GB VRAM)" if self.hw.vram_gib else "") + ".\n"
+                "  Em placas de 6 GB (ex: RTX 2060), use '6 GB Seguro (720p)' em Configurações Avançadas e baixe o DLSS em DEPENDÊNCIAS."
+            )
+        elif u32 == 0xE06D7363:
+            cause = (
+                f"Código {rc} (0xE06D7363 — Exceção C++ / Direct3D 12).\n\n"
+                "• Abra DEPENDÊNCIAS e atualize o Direct3D 12 Agility SDK para 1.620.2.\n"
+                "• Se estiver em GPU sem Mesh Shaders (RX 580 / GTX 10), use o modo AMD RX 580 · SEM MESH."
+            )
+        else:
+            cause = (
+                f"O jogo encerrou logo ao abrir (código {rc} / 0x{u32:08X}).\n\n"
+                "• Confira o detalhe abaixo ou abra launcher\\last-game.log para ver a causa completa."
+            )
+
+        body = cause
+        if diag:
+            body += f"\n\nErro detectado:\n{diag}"
+        elif tail_txt:
+            body += f"\n\nÚltimas linhas do log:\n{tail_txt}"
+        body += f"\n\nLog completo: {self.game_log_path}"
+        messagebox.showerror("O jogo fechou ao iniciar", body)
 
     # ---- Actions ----
 
@@ -875,7 +926,7 @@ class VictoryEngineDeckApp:
         for note in ensure_seeded_dirs(self.cfg):
             self._log(note)
 
-        env = build_victory_env(self.cfg)
+        env = build_victory_env(self.cfg, detected_vram_gib=self.hw.vram_gib)
         argv = build_command(self.cfg, "play")
         try:
             self.game_log_fh = self.game_log_path.open("w", encoding="utf-8", errors="replace")
@@ -886,6 +937,7 @@ class VictoryEngineDeckApp:
                 stdout=self.game_log_fh,  # type: ignore[arg-type]
                 stderr=subprocess.STDOUT,
             )
+            self.game_started_at = time.monotonic()
             self.last_trim_at = time.monotonic()
             self._log(f"Iniciado [{ENGINE_META[self.cfg.engine]['name']}] PID {self.game_proc.pid} · Auto-trim {self.cfg.mem_clean_interval_s}s.")
             self._refresh_ui()
@@ -1096,7 +1148,7 @@ class VictoryEngineDeckApp:
         win.title(f"Configurações · {meta['name']}")
         win.configure(bg=C_MODAL)
         win.resizable(False, False)
-        mw, mh = 640, 635
+        mw, mh = 640, 668
         px = self.root.winfo_x() + (WIN_W - mw) // 2
         py = max(12, self.root.winfo_y() + (WIN_H - mh) // 2)
         win.geometry(f"{mw}x{mh}+{max(0, px)}+{py}")
@@ -1141,10 +1193,12 @@ class VictoryEngineDeckApp:
             font=("Segoe UI", 8),
         ).pack(anchor="w", pady=(2, 10))
 
+        vram_lbl_map = {"auto": "Automático", "6gb": "6 GB Seguro (720p)", "8gb": "8 GB Seguro", "12gb": "12 GB+ Padrão"}
         v: Dict[str, tk.StringVar] = {
             "dlss_mode": tk.StringVar(value=self.cfg.dlss_mode),
             "dlss_preset": tk.StringVar(value=self.cfg.dlss_preset),
             "framegen": tk.StringVar(value=self.cfg.framegen),
+            "vram_mode": tk.StringVar(value=vram_lbl_map.get(self.cfg.vram_mode, "Automático")),
             "console": tk.StringVar(value=self.cfg.console),
             "fps_max": tk.StringVar(value=self.cfg.fps_max),
             "hud_panel": tk.StringVar(value="Ligado" if self.cfg.hud_panel else "Desligado"),
@@ -1162,8 +1216,9 @@ class VictoryEngineDeckApp:
         if eng == "nvidia":
             rows = [
                 ("DLSS (Upscaling)", "Performance + Preset K entrega 1080p nítido na RTX 3060.", "dlss_mode", ["performance", "ultraperformance", "balanced", "quality", "dlaa", "off"]),
-                ("Preset DLSS", "K = Transformer v1 (nítido e leve em Ampere RTX 30).", "dlss_preset", ["k", "j", "e", "m", "auto"]),
-                ("Geração de Quadros", "Desligada para FPS nativo puro sem input lag.", "framegen", ["off", "fsr", "dlss"]),
+                ("Preset DLSS", "K = Transformer v1 (nítido e leve em RTX 20/30).", "dlss_preset", ["k", "j", "e", "m", "auto"]),
+                ("Orçamento de VRAM", "Auto aplica 6 GB Seguro na RTX 2060 e 12 GB+ na RTX 3060.", "vram_mode", ["Automático", "6 GB Seguro (720p)", "8 GB Seguro", "12 GB+ Padrão"]),
+                ("Geração de Quadros", "off = nativo; fsr = FSR 3 FG (RTX 20/30); dlss = RTX 40+.", "framegen", ["off", "fsr", "dlss"]),
                 ("Perfil de Console", "Series S economiza CPU e VRAM com mais FPS.", "console", ["series-s", "series-x"]),
                 ("Limite de FPS", "0 = sem limite. 60 mantém estabilidade.", "fps_max", ["60", "30", "0"]),
                 ("Monitor HUD (F3)", "FPS nativo, frametime, GPU, VRAM, CPU por núcleo e RAM.", "hud_panel", ["Ligado", "Desligado"]),
@@ -1253,6 +1308,7 @@ class VictoryEngineDeckApp:
             v["dlss_mode"].set(fresh.dlss_mode)
             v["dlss_preset"].set(fresh.dlss_preset)
             v["framegen"].set(fresh.framegen)
+            v["vram_mode"].set("Automático")
             v["console"].set(fresh.console)
             v["fps_max"].set(fresh.fps_max)
             v["hud_panel"].set("Ligado")
@@ -1280,9 +1336,11 @@ class VictoryEngineDeckApp:
                 messagebox.showerror("Erro", str(exc), parent=win)
 
         def save_and_close() -> None:
+            vram_rev = {"Automático": "auto", "6 GB Seguro (720p)": "6gb", "8 GB Seguro": "8gb", "12 GB+ Padrão": "12gb"}
             self.cfg.dlss_mode = v["dlss_mode"].get()
             self.cfg.dlss_preset = v["dlss_preset"].get()
             self.cfg.framegen = v["framegen"].get()
+            self.cfg.vram_mode = vram_rev.get(v["vram_mode"].get(), "auto")
             self.cfg.console = v["console"].get()
             self.cfg.fps_max = v["fps_max"].get()
             self.cfg.hud_panel = v["hud_panel"].get() == "Ligado"

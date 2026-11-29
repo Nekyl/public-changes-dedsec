@@ -341,7 +341,13 @@ def apply_github_update(
             if cur_launcher.exists():
                 bak_dir.mkdir(parents=True, exist_ok=True)
                 for py in cur_launcher.glob("*.py"):
-                    shutil.copy2(py, bak_dir / py.name)
+                    bak_dst = bak_dir / py.name
+                    try:
+                        if bak_dst.exists():
+                            os.chmod(bak_dst, stat.S_IWRITE | stat.S_IREAD)
+                        shutil.copy2(py, bak_dst)
+                    except OSError:
+                        pass
 
             def _safe_copy(src_file: Path, dst_file: Path) -> bool:
                 dst_file.parent.mkdir(parents=True, exist_ok=True)
