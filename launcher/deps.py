@@ -16,8 +16,11 @@ from typing import Callable, List, Optional, Tuple
 
 from core import LauncherConfig
 
-GPUOPEN_FFX_BASE = "https://media.githubusercontent.com/media/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin"
-GPUOPEN_FFX_RAW = "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin"
+GPUOPEN_FFX_MIRRORS = (
+    "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin",
+    "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/refs/tags/v2.4.0/Kits/FidelityFX/signedbin",
+    "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/main/Kits/FidelityFX/signedbin",
+)
 AGILITY_NUGET_URL = "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/1.616.1"
 
 
@@ -231,15 +234,29 @@ def install_dependency(
             for name in dlls:
                 dst = ffx_dir / name
                 if dst.exists() and dst.stat().st_size > 10_000:
-                    log(f"Já presente: {name}")
-                    continue
+                    try:
+                        with dst.open("rb") as fh:
+                            if fh.read(2) == b"MZ":
+                                log(f"Já presente e válida: {name}")
+                                continue
+                    except OSError:
+                        pass
                 log(f"Baixando {name} do GPUOpen FidelityFX SDK v2.4.0...")
-                data = _download_bytes(f"{GPUOPEN_FFX_BASE}/{name}", timeout=180)
-                if len(data) < 10_000:
-                    data = _download_bytes(f"{GPUOPEN_FFX_RAW}/{name}", timeout=180)
-                if len(data) < 10_000:
-                    return (False, f"Download inválido para {name}.")
+                data = b""
+                last_err: Optional[Exception] = None
+                for base_url in GPUOPEN_FFX_MIRRORS:
+                    try:
+                        cand = _download_bytes(f"{base_url}/{name}", timeout=240)
+                        if len(cand) > 10_000 and cand[:2] == b"MZ":
+                            data = cand
+                            break
+                    except Exception as exc:
+                        last_err = exc
+                if not data:
+                    detail = f" ({last_err})" if last_err else ""
+                    return (False, f"Falha ao baixar {name} do GPUOpen{detail}.")
                 dst.write_bytes(data)
+                log(f"Salvo {name} ({len(data) / (1024 * 1024):.1f} MiB)")
             return (True, "AMD FidelityFX SDK v2.4.0 (3 DLLs oficiais) instalado!")
 
         if key in ("runtime_v19", "runtime_rx580"):
