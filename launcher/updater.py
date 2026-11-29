@@ -26,6 +26,7 @@ VERSION_FILE = LAUNCHER_DIR / "version.json"
 PRESERVE_NAMES = {
     "launcher-v2-config.json",
     "launcher-v19-config.json",
+    "last-game.log",
     ".backup-update",
     "__pycache__",
 }

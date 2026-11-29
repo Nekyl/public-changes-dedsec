@@ -22,7 +22,7 @@ from core import (
     resolve_fidelityfx_dir,
     trim_working_set,
 )
-from deps import inspect_dependencies
+from deps import get_pe_file_version, inspect_dependencies, is_agility_sdk_current
 from updater import LocalVersion, PRESERVE_NAMES, UpdateCheckResult
 
 
@@ -127,9 +127,17 @@ class EngineDeckTests(unittest.TestCase):
         if Path(cfg.victory_exe).exists():
             self.assertTrue(by_key["d3d12_sdk"].installed)
             self.assertTrue(by_key["runtime_v19"].installed)
+            ver = get_pe_file_version(Path(cfg.victory_exe).parent / "D3D12" / "D3D12Core.dll")
+            self.assertIsNotNone(ver)
+            assert ver is not None
+            self.assertGreaterEqual(ver[:3], (1, 620, 0))
         if DEFAULT_RX580_EXE.exists():
             self.assertTrue(by_key["amd_fsr"].installed)
             self.assertTrue(by_key["runtime_rx580"].installed)
+        with tempfile.TemporaryDirectory() as td:
+            old_dll = Path(td) / "D3D12Core.dll"
+            old_dll.write_bytes(b"MZ" + b"\x00" * 500_000)
+            self.assertFalse(is_agility_sdk_current(old_dll))
 
         self.assertIn("launcher-v2-config.json", PRESERVE_NAMES)
         with tempfile.TemporaryDirectory() as td:

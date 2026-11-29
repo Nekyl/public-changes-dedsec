@@ -22,7 +22,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from PIL import Image, ImageTk
 
 from artwork import SIDEBAR_W, render_app_icon, render_deck_backdrop, render_deck_button
-from deps import DependencyItem, inspect_dependencies, install_dependency
+from deps import DependencyItem, inspect_dependencies, install_dependency, is_agility_sdk_current
 from updater import (
     LocalVersion,
     UpdateCheckResult,
@@ -211,6 +211,8 @@ class VictoryEngineDeckApp:
         self.cache_status = inspect_cache_status(self.cfg.active_cache_dir(), self.cfg.stream_cache_dir)
 
         self.game_proc: Optional[subprocess.Popen[str]] = None
+        self.game_log_path: Path = Path(__file__).resolve().parent / "last-game.log"
+        self.game_log_fh: Optional[object] = None
         self.job_proc: Optional[subprocess.Popen[str]] = None
         self.job_progress: Optional[PreloadProgress] = None
         self.ui_queue: "queue.Queue[Callable[[], None]]" = queue.Queue()
@@ -646,7 +648,7 @@ class VictoryEngineDeckApp:
             self.btn_play.set_enabled(True)
             exe_path = Path(self.cfg.active_exe())
             exe_ok = exe_path.exists()
-            d3d_ok = (exe_path.parent / "D3D12" / "D3D12Core.dll").exists()
+            d3d_ok = is_agility_sdk_current(exe_path.parent / "D3D12" / "D3D12Core.dll")
             game_ok = (Path(self.cfg.game_dir) / "game_scarlett_master.exe").exists()
             if not exe_ok or not d3d_ok:
                 self.btn_top_deps.set_style(
@@ -662,8 +664,8 @@ class VictoryEngineDeckApp:
                 self.canvas.itemconfigure(self.txt_status_hint, text="Clique em BAIXAR DEPS! ou INICIAR JOGO para baixar em 1 clique.")
             elif not d3d_ok:
                 self.canvas.itemconfigure(self.dot_status, fill=C_AMBER)
-                self.canvas.itemconfigure(self.txt_status, text="Falta D3D12Core.dll")
-                self.canvas.itemconfigure(self.txt_status_hint, text="Clique em BAIXAR DEPS! no topo para baixar o Agility SDK.")
+                self.canvas.itemconfigure(self.txt_status, text="D3D12Core.dll ausente/antigo")
+                self.canvas.itemconfigure(self.txt_status_hint, text="Clique em BAIXAR DEPS! para atualizar Agility SDK 1.620.2.")
             elif not game_ok:
                 self.canvas.itemconfigure(self.dot_status, fill=C_AMBER)
                 self.canvas.itemconfigure(self.txt_status, text="Pasta do jogo inválida")
@@ -697,7 +699,20 @@ class VictoryEngineDeckApp:
         if self.game_proc is not None and self.game_proc.poll() is not None:
             rc = self.game_proc.returncode
             self.game_proc = None
+            if self.game_log_fh is not None:
+                try:
+                    self.game_log_fh.close()  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+                self.game_log_fh = None
+            u32 = rc & 0xFFFFFFFF if rc is not None else 0
             self._log(f"Jogo encerrado (código {rc}).")
+            if rc and rc != 0:
+                diag = self._extract_crash_hint()
+                if diag:
+                    self._log(f"Detalhe: {diag}")
+                if u32 == 0xE06D7363:
+                    self._log("Dica: 0xE06D7363 = erro DX12/C++. Atualize D3D12Core.dll 1.620.2 em DEPENDÊNCIAS.")
             self._refresh_ui()
 
         used_g, total_g, free_g, pct = query_system_ram()
@@ -760,6 +775,20 @@ class VictoryEngineDeckApp:
 
         self.root.after(1000, self._tick)
 
+    def _extract_crash_hint(self) -> str:
+        """Reads the most useful diagnostic line from `last-game.log` after a non-zero exit."""
+        try:
+            if not self.game_log_path.exists():
+                return ""
+            lines = [ln.strip() for ln in self.game_log_path.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+            for ln in reversed(lines[-40:]):
+                low = ln.lower()
+                if any(tok in low for tok in ("title said:", "error:", "unhandled exception", "refused", "failed", "panic")):
+                    return ln
+            return lines[-1] if lines else ""
+        except Exception:
+            return ""
+
     # ---- Actions ----
 
     def _on_play_or_stop(self) -> None:
@@ -785,11 +814,11 @@ class VictoryEngineDeckApp:
             ):
                 self.open_dependencies(auto_install_keys=[rt_key, "d3d12_sdk"])
             return
-        if not (Path(exe).parent / "D3D12" / "D3D12Core.dll").exists():
+        if not is_agility_sdk_current(Path(exe).parent / "D3D12" / "D3D12Core.dll"):
             if messagebox.askyesno(
-                "Agility SDK (D3D12Core.dll) ausente",
-                "Falta o Direct3D 12 Agility SDK (D3D12Core.dll) ao lado do executável.\n\n"
-                "Deseja baixar automaticamente agora?",
+                "Agility SDK (D3D12Core.dll) ausente ou desatualizado",
+                "É necessário o Direct3D 12 Agility SDK 1.620.2 (D3D12Core.dll) para evitar o erro 3765269347 na abertura.\n\n"
+                "Deseja baixar a versão 1.620.2 automaticamente agora?",
             ):
                 self.open_dependencies(auto_install_keys=["d3d12_sdk"])
             return
@@ -806,11 +835,24 @@ class VictoryEngineDeckApp:
         env = build_victory_env(self.cfg)
         argv = build_command(self.cfg, "play")
         try:
-            self.game_proc = subprocess.Popen(argv, cwd=str(Path(exe).parent), env=env)
+            self.game_log_fh = self.game_log_path.open("w", encoding="utf-8", errors="replace")
+            self.game_proc = subprocess.Popen(
+                argv,
+                cwd=str(Path(exe).parent),
+                env=env,
+                stdout=self.game_log_fh,  # type: ignore[arg-type]
+                stderr=subprocess.STDOUT,
+            )
             self.last_trim_at = time.monotonic()
             self._log(f"Iniciado [{ENGINE_META[self.cfg.engine]['name']}] PID {self.game_proc.pid} · Auto-trim {self.cfg.mem_clean_interval_s}s.")
             self._refresh_ui()
         except Exception as exc:
+            if self.game_log_fh is not None:
+                try:
+                    self.game_log_fh.close()  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+                self.game_log_fh = None
             messagebox.showerror("Erro ao iniciar", f"Falha ao abrir {Path(exe).name}:\n{exc}")
 
     def _start_warm_job(self, action: str) -> None:
@@ -1500,7 +1542,7 @@ class VictoryEngineDeckApp:
                 btn.pack(side="right", padx=(8, 0))
             sync_footer()
 
-        def run_install(keys: List[str], label: str) -> None:
+        def run_install(keys: List[str], label: str, skip_if_ok: bool = False) -> None:
             if busy["flag"]:
                 return
             busy["flag"] = True
@@ -1509,6 +1551,10 @@ class VictoryEngineDeckApp:
 
             def work() -> None:
                 for k in keys:
+                    if skip_if_ok:
+                        cur = {it.key: it for it in inspect_dependencies(self.cfg)}
+                        if k in cur and cur[k].installed:
+                            continue
                     ok, msg = install_dependency(k, self.cfg, on_log=lambda m: self.ui_queue.put(lambda t=m: append_log(t)))
                     self.ui_queue.put(lambda m=msg: append_log(m))
                     self.ui_queue.put(lambda m=msg: self._log(m))
@@ -1523,7 +1569,7 @@ class VictoryEngineDeckApp:
             threading.Thread(target=work, daemon=True).start()
 
         def install_all_missing() -> None:
-            # Ordered so runtimes download BEFORE get-d3d12 / get-dlss!
+            # Ordered so runtimes download BEFORE d3d12_sdk / get-dlss, and already-satisfied items are skipped!
             by_key = {it.key: it for it in inspect_dependencies(self.cfg)}
             active_rt = "runtime_rx580" if self.cfg.engine == "amd_rx580" else "runtime_v19"
             plan = ["python_pkgs", active_rt, "d3d12_sdk", "amd_fsr"]
@@ -1533,7 +1579,7 @@ class VictoryEngineDeckApp:
             if not missing:
                 append_log(f"Todas as dependências do modo [{ENGINE_META[self.cfg.engine]['name']}] já estão instaladas!")
                 return
-            run_install(missing, f"Baixando {len(missing)} dependência(s) do modo {ENGINE_META[self.cfg.engine]['name']}")
+            run_install(missing, f"Baixando {len(missing)} dependência(s) do modo {ENGINE_META[self.cfg.engine]['name']}", skip_if_ok=True)
 
         btn_recheck.configure(command=render_list)
         btn_all.configure(command=install_all_missing)
@@ -1543,7 +1589,7 @@ class VictoryEngineDeckApp:
 
         render_list()
         if auto_install_keys:
-            run_install(auto_install_keys, "Baixando runtime e dependências obrigatórias")
+            run_install(auto_install_keys, "Baixando runtime e dependências obrigatórias", skip_if_ok=True)
         else:
             append_log("Verificação concluída. Clique em BAIXAR em qualquer item ou em BAIXAR TUDO FALTANDO.")
 

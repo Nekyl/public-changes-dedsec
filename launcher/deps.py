@@ -5,6 +5,7 @@ trustno1-coder/VIctory-NVIDIA, bymsec/victory-rx580), Microsoft NuGet, NVIDIA Gi
 
 from __future__ import annotations
 
+import ctypes
 import io
 import json
 import os
@@ -24,9 +25,13 @@ GPUOPEN_FFX_MIRRORS = (
     "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/raw/refs/tags/v2.4.0/Kits/FidelityFX/signedbin",
     "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/main/Kits/FidelityFX/signedbin",
 )
-AGILITY_NUGET_URL = "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/1.616.1"
+# Agility SDK 1.620.2 (required by simo-rx580 v0.2.0 & v19; older 1.616.1 crashes with 0xE06D7363 / 3765269347!)
+AGILITY_MIN_VERSION = (1, 620, 0)
+AGILITY_NUGET_URL = "https://www.nuget.org/api/v2/package/Microsoft.Direct3D.D3D12/1.620.2"
 UPSTREAM_NVIDIA_REPO = "trustno1-coder/VIctory-NVIDIA"
+UPSTREAM_NVIDIA_DIRECT_URL = "https://github.com/trustno1-coder/VIctory-NVIDIA/releases/latest/download/victory.exe"
 UPSTREAM_RX580_REPO = "bymsec/victory-rx580"
+UPSTREAM_RX580_DIRECT_URL = "https://github.com/bymsec/victory-rx580/releases/download/v0.2.0/OldWolf-rx580-simo.zip"
 
 
 @dataclass
@@ -75,6 +80,43 @@ def _is_valid_pe(path: Path) -> bool:
         return False
 
 
+def get_pe_file_version(path: Path) -> Optional[Tuple[int, int, int, int]]:
+    """Reads the Windows VS_FIXEDFILEINFO version tuple `(major, minor, build, rev)` of a DLL/EXE."""
+    if not path.exists():
+        return None
+    try:
+        ver_dll = ctypes.windll.version
+        size = ver_dll.GetFileVersionInfoSizeW(str(path), None)
+        if not size:
+            return None
+        buf = ctypes.create_string_buffer(size)
+        if not ver_dll.GetFileVersionInfoW(str(path), 0, size, buf):
+            return None
+        ptr = ctypes.c_void_p()
+        length = ctypes.c_uint()
+        if not ver_dll.VerQueryValueW(buf, "\\", ctypes.byref(ptr), ctypes.byref(length)):
+            return None
+        if not ptr.value or length.value < 16:
+            return None
+        # VS_FIXEDFILEINFO: dwSignature (0), dwStrucVersion (4), dwFileVersionMS (8), dwFileVersionLS (12)
+        dwords = (ctypes.c_uint32 * 4).from_address(ptr.value)
+        ms, ls = int(dwords[2]), int(dwords[3])
+        return ((ms >> 16) & 0xFFFF, ms & 0xFFFF, (ls >> 16) & 0xFFFF, ls & 0xFFFF)
+    except Exception:
+        return None
+
+
+def is_agility_sdk_current(dll_path: Path) -> bool:
+    """Returns True only if `D3D12Core.dll` is a valid PE with version >= 1.620.0 (avoids 0xE06D7363 crash)."""
+    if not _is_valid_pe(dll_path):
+        return False
+    ver = get_pe_file_version(dll_path)
+    if ver is not None:
+        return ver[:3] >= AGILITY_MIN_VERSION
+    # Fallback when version resource cannot be queried: 1.620+ is > 4.0 MiB (1.616 is ~3.2 MiB)
+    return dll_path.stat().st_size >= 4_000_000
+
+
 def inspect_dependencies(cfg: LauncherConfig) -> List[DependencyItem]:
     """Checks installation state of all required & optional dependencies."""
     items: List[DependencyItem] = []
@@ -95,20 +137,28 @@ def inspect_dependencies(cfg: LauncherConfig) -> List[DependencyItem]:
         )
     )
 
-    # 2. Direct3D 12 Agility SDK (D3D12Core.dll)
+    # 2. Direct3D 12 Agility SDK (D3D12Core.dll >= 1.620.2 — older 1.616 crashes RX 580 with 0xE06D7363!)
     active_d3d = Path(cfg.active_exe()).parent / "D3D12" / "D3D12Core.dll"
     nv_d3d = Path(cfg.victory_exe).parent / "D3D12" / "D3D12Core.dll"
     rx_d3d = Path(cfg.rx580_exe).parent / "D3D12" / "D3D12Core.dll"
-    d3d_ok = _is_valid_pe(active_d3d) and (_is_valid_pe(nv_d3d) or _is_valid_pe(rx_d3d))
+    d3d_ok = is_agility_sdk_current(active_d3d)
     ref_d3d = active_d3d if active_d3d.exists() else (nv_d3d if nv_d3d.exists() else rx_d3d)
+    d3d_ver = get_pe_file_version(ref_d3d) if ref_d3d.exists() else None
+    ver_str = f"{d3d_ver[0]}.{d3d_ver[1]}.{d3d_ver[2]}" if d3d_ver else ""
     d3d_mb = (ref_d3d.stat().st_size / (1024 * 1024)) if ref_d3d.exists() else 0.0
+    if d3d_ok:
+        d3d_detail = f"Instalado ({ver_str or f'{d3d_mb:.1f} MiB'})"
+    elif active_d3d.exists():
+        d3d_detail = f"Desatualizado ({ver_str or f'{d3d_mb:.1f} MiB'} -> requer 1.620.2!) — clique em BAIXAR"
+    else:
+        d3d_detail = "Ausente — clique em BAIXAR"
     items.append(
         DependencyItem(
             key="d3d12_sdk",
-            name="Direct3D 12 Agility SDK (D3D12Core.dll)",
-            description="Runtime DX12 moderno (Microsoft NuGet) obrigatório para SM 6.6.",
+            name="Direct3D 12 Agility SDK 1.620.2 (D3D12Core.dll)",
+            description="Runtime DX12 moderno (Microsoft NuGet 1.620.2) obrigatório para RTX e RX 580.",
             installed=d3d_ok,
-            detail=f"Instalado ({d3d_mb:.1f} MiB)" if d3d_ok else "Ausente — clique em BAIXAR",
+            detail=d3d_detail,
         )
     )
 
@@ -173,52 +223,31 @@ def inspect_dependencies(cfg: LauncherConfig) -> List[DependencyItem]:
 
 
 def _install_d3d12(cfg: LauncherConfig, log: Callable[[str], None], cf: int) -> Tuple[bool, str]:
-    nv_exe = Path(cfg.victory_exe)
     targets = {
-        nv_exe.parent / "D3D12",
+        Path(cfg.victory_exe).parent / "D3D12",
         Path(cfg.rx580_exe).parent / "D3D12",
         Path(cfg.amd_rdna_exe).parent / "D3D12",
     }
-    if _is_valid_pe(nv_exe):
-        log("Baixando Microsoft Direct3D 12 Agility SDK via victory.exe get-d3d12...")
-        proc = subprocess.run(
-            [str(nv_exe), "get-d3d12"],
-            cwd=str(nv_exe.parent),
-            creationflags=cf,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        src_dll = nv_exe.parent / "D3D12" / "D3D12Core.dll"
-        if proc.returncode == 0 and _is_valid_pe(src_dll):
-            for tdir in targets:
-                tdir.mkdir(parents=True, exist_ok=True)
-                dst_dll = tdir / "D3D12Core.dll"
-                if dst_dll.resolve() != src_dll.resolve():
-                    shutil.copy2(src_dll, dst_dll)
-            return (True, "D3D12Core.dll instalado em todos os motores!")
-
-    log("Baixando Agility SDK direto do NuGet oficial da Microsoft...")
+    log("Baixando Microsoft Direct3D 12 Agility SDK 1.620.2 (NuGet oficial)...")
     raw = _download_bytes(AGILITY_NUGET_URL, timeout=180)
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         core = next((n for n in zf.namelist() if n.lower().endswith("x64/d3d12core.dll")), None)
         if not core:
-            return (False, "D3D12Core.dll não encontrado no pacote NuGet.")
+            return (False, "D3D12Core.dll não encontrado no pacote NuGet 1.620.2.")
         data = zf.read(core)
-    if len(data) < 10_000 or data[:2] != b"MZ":
-        return (False, "D3D12Core.dll baixado do NuGet está corrompido.")
+    if len(data) < 4_000_000 or data[:2] != b"MZ":
+        return (False, "D3D12Core.dll baixado do NuGet está inválido.")
     for tdir in targets:
         tdir.mkdir(parents=True, exist_ok=True)
         (tdir / "D3D12Core.dll").write_bytes(data)
-    return (True, f"D3D12Core.dll ({len(data) / (1024 * 1024):.1f} MiB) instalado com sucesso!")
+    return (True, f"D3D12Core.dll 1.620.2 ({len(data) / (1024 * 1024):.1f} MiB) instalado em todos os motores!")
 
 
 def _install_runtime_v19(cfg: LauncherConfig, log: Callable[[str], None], cf: int) -> Tuple[bool, str]:
     dst = Path(cfg.victory_exe)
     dst.parent.mkdir(parents=True, exist_ok=True)
 
-    # 1. Try user's repo Release first, then official trustno1-coder/VIctory-NVIDIA Release
+    # 1. Try user's repo Release first, then official trustno1-coder/VIctory-NVIDIA Release via API
     for repo, tok in ((cfg.github_repo, cfg.github_token), (UPSTREAM_NVIDIA_REPO, "")):
         tag, assets = _fetch_latest_release_assets(repo, tok)
         match = next((a for a in assets if str(a.get("name", "")).lower() == "victory.exe"), None)
@@ -230,11 +259,60 @@ def _install_runtime_v19(cfg: LauncherConfig, log: Callable[[str], None], cf: in
             if len(data) > 500_000 and data[:2] == b"MZ":
                 dst.write_bytes(data)
                 log(f"Salvo em {dst} ({len(data) / (1024 * 1024):.1f} MiB)")
-                if not _is_valid_pe(dst.parent / "D3D12" / "D3D12Core.dll"):
+                if not is_agility_sdk_current(dst.parent / "D3D12" / "D3D12Core.dll"):
                     _install_d3d12(cfg, log, cf)
                 return (True, f"victory.exe ({tag}) baixado e pronto!")
 
+    # 2. Direct no-rate-limit GitHub Releases redirect fallback (immune to 60 req/hr API limit!)
+    try:
+        log(f"Baixando victory.exe oficial direto de {UPSTREAM_NVIDIA_REPO} (releases/latest)...")
+        data = _download_bytes(UPSTREAM_NVIDIA_DIRECT_URL, timeout=240)
+        if len(data) > 500_000 and data[:2] == b"MZ":
+            dst.write_bytes(data)
+            log(f"Salvo em {dst} ({len(data) / (1024 * 1024):.1f} MiB)")
+            if not is_agility_sdk_current(dst.parent / "D3D12" / "D3D12Core.dll"):
+                _install_d3d12(cfg, log, cf)
+            return (True, "victory.exe oficial baixado e pronto!")
+    except Exception as exc:
+        log(f"Download direto falhou ({exc}), tentando compilação local...")
+
     return _compile_runtime_fallback("v19", log, cf)
+
+
+def _extract_rx580_zip(raw: bytes, dst: Path, tag: str, log: Callable[[str], None]) -> Tuple[bool, str]:
+    log("Extraindo victory-rx580.exe, D3D12Core.dll (1.620.2) e DLLs FidelityFX...")
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        names = zf.namelist()
+        exe_entry = next((n for n in names if n.lower().endswith("/victory.exe") or n.lower() == "victory.exe"), None)
+        if not exe_entry:
+            return (False, f"victory.exe não encontrado dentro do pacote RX 580 ({tag}).")
+        exe_bytes = zf.read(exe_entry)
+        if len(exe_bytes) < 500_000 or exe_bytes[:2] != b"MZ":
+            return (False, "Executável RX 580 extraído está inválido.")
+        dst.write_bytes(exe_bytes)
+
+        # Stage bundled D3D12Core.dll 1.620.2 right beside victory-rx580.exe
+        d3d_entry = next((n for n in names if n.lower().endswith("d3d12core.dll")), None)
+        if d3d_entry:
+            d3d_dir = dst.parent / "D3D12"
+            d3d_dir.mkdir(parents=True, exist_ok=True)
+            (d3d_dir / "D3D12Core.dll").write_bytes(zf.read(d3d_entry))
+
+        # Stage bundled AMD FidelityFX upscaler & framegen DLLs if present
+        ffx_dir = dst.parent / "fidelityfx"
+        ffx_dir.mkdir(parents=True, exist_ok=True)
+        for n in names:
+            base = Path(n).name.lower()
+            if base.startswith("amd_fidelityfx_") and base.endswith("_dx12.dll"):
+                out_dll = ffx_dir / base
+                if not _is_valid_pe(out_dll):
+                    out_dll.write_bytes(zf.read(n))
+
+    from core import _RX580_CLI_CACHE
+    _RX580_CLI_CACHE.pop(str(dst), None)
+
+    log(f"Salvo victory-rx580.exe ({len(exe_bytes) / (1024 * 1024):.1f} MiB) + D3D12Core.dll!")
+    return (True, f"Runtime AMD RX 580 ({tag}) baixado e pronto!")
 
 
 def _install_runtime_rx580(cfg: LauncherConfig, log: Callable[[str], None], cf: int) -> Tuple[bool, str]:
@@ -249,11 +327,11 @@ def _install_runtime_rx580(cfg: LauncherConfig, log: Callable[[str], None], cf: 
         data = _download_bytes(str(direct["browser_download_url"]), timeout=240)
         if len(data) > 500_000 and data[:2] == b"MZ":
             dst.write_bytes(data)
-            if not _is_valid_pe(dst.parent / "D3D12" / "D3D12Core.dll"):
+            if not is_agility_sdk_current(dst.parent / "D3D12" / "D3D12Core.dll"):
                 _install_d3d12(cfg, log, cf)
             return (True, f"victory-rx580.exe ({tag_u}) baixado e pronto!")
 
-    # 2. Download official prebuilt RX 580 release ZIP from bymsec/victory-rx580 (zero Rust/VS needed!)
+    # 2. Download official prebuilt RX 580 release ZIP from bymsec/victory-rx580 (API, then direct fallback)
     tag, assets = _fetch_latest_release_assets(UPSTREAM_RX580_REPO)
     zip_asset = next((a for a in assets if str(a.get("name", "")).lower().endswith(".zip") and "rx580" in str(a.get("name", "")).lower()), None)
     if zip_asset and zip_asset.get("browser_download_url"):
@@ -261,40 +339,14 @@ def _install_runtime_rx580(cfg: LauncherConfig, log: Callable[[str], None], cf: 
         size_mb = int(zip_asset.get("size", 0)) / (1024 * 1024)
         log(f"Baixando pacote oficial RX 580 ({tag}, {size_mb:.1f} MiB) de {UPSTREAM_RX580_REPO}...")
         raw = _download_bytes(url, timeout=300)
-        log("Extraindo victory-rx580.exe, D3D12Core.dll e DLLs FidelityFX...")
-        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-            names = zf.namelist()
-            exe_entry = next((n for n in names if n.lower().endswith("/victory.exe") or n.lower() == "victory.exe"), None)
-            if not exe_entry:
-                return (False, f"victory.exe não encontrado dentro de {zip_asset['name']}.")
-            exe_bytes = zf.read(exe_entry)
-            if len(exe_bytes) < 500_000 or exe_bytes[:2] != b"MZ":
-                return (False, "Executável RX 580 extraído está inválido.")
-            dst.write_bytes(exe_bytes)
+        return _extract_rx580_zip(raw, dst, tag, log)
 
-            # Also stage bundled D3D12Core.dll right beside victory-rx580.exe
-            d3d_entry = next((n for n in names if n.lower().endswith("d3d12core.dll")), None)
-            if d3d_entry:
-                d3d_dir = dst.parent / "D3D12"
-                d3d_dir.mkdir(parents=True, exist_ok=True)
-                (d3d_dir / "D3D12Core.dll").write_bytes(zf.read(d3d_entry))
-
-            # Also stage bundled AMD FidelityFX upscaler & framegen DLLs if present
-            ffx_dir = dst.parent / "fidelityfx"
-            ffx_dir.mkdir(parents=True, exist_ok=True)
-            for n in names:
-                base = Path(n).name.lower()
-                if base.startswith("amd_fidelityfx_") and base.endswith("_dx12.dll"):
-                    out_dll = ffx_dir / base
-                    if not _is_valid_pe(out_dll):
-                        out_dll.write_bytes(zf.read(n))
-
-        # Reset cached CLI detection for this path so build_command re-detects subcommands cleanly
-        from core import _RX580_CLI_CACHE
-        _RX580_CLI_CACHE.pop(str(dst), None)
-
-        log(f"Salvo victory-rx580.exe ({len(exe_bytes) / (1024 * 1024):.1f} MiB) + D3D12Core.dll!")
-        return (True, f"Runtime AMD RX 580 ({tag}) baixado e pronto!")
+    try:
+        log(f"Baixando pacote oficial RX 580 (v0.2.0) direto de {UPSTREAM_RX580_REPO}...")
+        raw = _download_bytes(UPSTREAM_RX580_DIRECT_URL, timeout=300)
+        return _extract_rx580_zip(raw, dst, "v0.2.0", log)
+    except Exception as exc:
+        log(f"Download direto RX 580 falhou ({exc}), tentando compilação local...")
 
     return _compile_runtime_fallback("rx580", log, cf)
 

@@ -343,7 +343,7 @@ def build_victory_env(cfg: LauncherConfig, base_env: Optional[Dict[str, str]] = 
     cooldown = str(max(10, int(cfg.mem_clean_interval_s)))
 
     if cfg.engine == "amd_rx580":
-        # Verified bymsec/victory-rx580 Compute+VS Mesh Emulation profile (RX 580 / Polaris / RDNA1 / GTX 10)
+        # Verified bymsec/victory-rx580 (v0.2.0 simo-rx580 + rx580-main-fps) profile (RX 580 / Polaris / RDNA1 / GTX 10)
         env.update(
             {
                 "VICTORY_GAME_DIR": cfg.game_dir,
@@ -354,6 +354,8 @@ def build_victory_env(cfg: LauncherConfig, base_env: Optional[Dict[str, str]] = 
                 "VICTORY_SHADER_LOOP_LIMIT": "256",
                 "VICTORY_MESH_POOL_MB": "8",
                 "VICTORY_MESH_INDIRECT_MB": "8",
+                "VICTORY_MESH_BATCH": "8",
+                "VICTORY_MESH_SLOT_MB": "32",
                 "VICTORY_TEXTURE_MIP_DROP": str(cfg.rx580_mip_drop),
                 "VICTORY_GI_STANDIN": "1",
                 "VICTORY_GI_STANDIN_SKIP": "1",
@@ -361,8 +363,18 @@ def build_victory_env(cfg: LauncherConfig, base_env: Optional[Dict[str, str]] = 
                 "VICTORY_ROOT_VIEW_LENIENT": "1",
                 "VICTORY_INDIRECT_REST": "0",
                 "VICTORY_SHOW_AFTER": "1",
+                "VICTORY_OUTPUT": "1280x720",
                 "VICTORY_WINDOW_MAX": "1280x720",
                 "VICTORY_SWAPCHAIN_MAX": "1280x720",
+                "VICTORY_RESIDENCY": "1",
+                "VICTORY_RESIDENCY_LIMITED": "1",
+                "VICTORY_TEXTURE_POOL": "1",
+                "VICTORY_POOL_BLOCK_MB": "16",
+                "VICTORY_L0_MAX_MB": "4096",
+                "VICTORY_RELAY": "2",
+                "VICTORY_CARD_STEPS": "2",
+                "VICTORY_FILL_TITLE": "1",
+                "VICTORY_TITLE_HIGHEST": "-1",
                 "VICTORY_SPARE_LISTS": "256",
                 "VICTORY_ALLOCATOR_RENEW_EVERY": "64",
                 "VICTORY_THIN": "0",
