@@ -255,6 +255,13 @@ def apply_github_update(
             log(f"Git pull indisponível ({exc}), usando download ZIP...")
 
     # ZIP archive path (works on any machine without Git installed!)
+    if not remote_commit:
+        try:
+            chk = check_github_updates(repo=repo, branch=branch, token=token, version_path=app_root / "launcher" / "version.json")
+            if chk.ok and chk.remote_commit:
+                remote_commit = chk.remote_commit
+        except Exception:
+            pass
     zip_url = f"https://api.github.com/repos/{repo}/zipball/{branch}" if token.strip() else f"https://github.com/{repo}/archive/refs/heads/{branch}.zip"
     headers = {"User-Agent": "VIctory-Engine-Deck-Updater/2.1"}
     if token.strip():

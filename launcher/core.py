@@ -20,7 +20,8 @@ from typing import Dict, List, Optional, Tuple
 APP_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_APPDATA = Path(os.environ.get("LOCALAPPDATA", str(APP_ROOT)))
 DECK_USER_HOME = LOCAL_APPDATA / "VictoryEngineDeck"
-LAB_DIR = APP_ROOT if (APP_ROOT / "bin-v19-pgo").exists() else Path(r"D:\VIctory-RTX3060-Lab\cold-project-vi-v0.3.11")
+_LEGACY_LAB = Path(r"D:\VIctory-RTX3060-Lab\cold-project-vi-v0.3.11")
+LAB_DIR = APP_ROOT if ((APP_ROOT / "bin-v19-pgo").exists() or not _LEGACY_LAB.exists()) else _LEGACY_LAB
 
 
 def _first_existing(*candidates: Path, fallback: Path) -> Path:
@@ -28,6 +29,25 @@ def _first_existing(*candidates: Path, fallback: Path) -> Path:
         if c.exists():
             return c
     return fallback
+
+
+def resolve_fidelityfx_dir(cfg: "LauncherConfig") -> Path:
+    """Resolves the AMD FidelityFX SDK directory dynamically from config (checking both engine folders)."""
+    rx_dir = Path(cfg.rx580_exe).parent / "fidelityfx"
+    nv_dir = Path(cfg.victory_exe).parent / "fidelityfx"
+    for cand in (rx_dir, nv_dir, DEFAULT_RX580_FFX_DIR):
+        if (cand / "amd_fidelityfx_loader_dx12.dll").exists():
+            return cand
+    return rx_dir
+
+
+def resolve_streamline_dir(cfg: "LauncherConfig") -> Path:
+    """Resolves NVIDIA Streamline/DLSS directory dynamically from config."""
+    local_sl = Path(cfg.victory_exe).parent / "streamline"
+    for cand in (local_sl, DEFAULT_STREAMLINE_DIR):
+        if (cand / "nvngx_dlss.dll").exists():
+            return cand
+    return DEFAULT_STREAMLINE_DIR if DEFAULT_STREAMLINE_DIR.exists() else local_sl
 
 
 DEFAULT_GAME_DIR = _first_existing(
@@ -355,21 +375,24 @@ def build_victory_env(cfg: LauncherConfig, base_env: Optional[Dict[str, str]] = 
         )
         if cfg.rx580_audio_off:
             env["VICTORY_AUDIO"] = "off"
-        if cfg.rx580_fsr != "off" and DEFAULT_RX580_FFX_DIR.exists():
+        ffx_dir = resolve_fidelityfx_dir(cfg)
+        if cfg.rx580_fsr != "off" and (ffx_dir / "amd_fidelityfx_loader_dx12.dll").exists():
             env["VICTORY_FSR"] = cfg.rx580_fsr
-            env["VICTORY_FIDELITYFX_DIR"] = str(DEFAULT_RX580_FFX_DIR)
+            env["VICTORY_FIDELITYFX_DIR"] = str(ffx_dir)
         return env
 
     # Shared v19-PGO base for NVIDIA RTX and AMD RDNA2+ (RX 6000 / 7000 / 9000)
     skip_posix = str(DEFAULT_SKIP_FILE).replace("\\", "/")
     is_amd = cfg.engine == "amd_rdna"
+    sl_dir = resolve_streamline_dir(cfg)
+    ffx_dir = resolve_fidelityfx_dir(cfg)
 
     env.update(
         {
             "VICTORY_GAME_DIR": cfg.game_dir,
             "VICTORY_DATA_DIR": cfg.data_dir,
             "VICTORY_CACHE_DIR": cfg.active_cache_dir(),
-            "VICTORY_STREAMLINE_DIR": str(DEFAULT_STREAMLINE_DIR),
+            "VICTORY_STREAMLINE_DIR": str(sl_dir),
             "VICTORY_DSTORAGE_CACHE_DIR": cfg.stream_cache_dir,
             "VICTORY_DSTORAGE_CACHE_MB": "20480",
             "VICTORY_DSTORAGE_RAM_CACHE_MB": "128",
@@ -392,7 +415,6 @@ def build_victory_env(cfg: LauncherConfig, base_env: Optional[Dict[str, str]] = 
             "VICTORY_NAN_SCRUB": "1",
             "VICTORY_EARLY_DEPTH": "1",
             "VICTORY_SAMPLED_MARKS": "1",
-            "VICTORY_LEAVE_OUT": f"@{skip_posix}",
             "VICTORY_CARD_CPU_LAZY": "1",
             "VICTORY_CARD_CPU_HEAP": "1",
             "VICTORY_WS_TRIM_MB": str(cfg.mem_clean_threshold_mb) if cfg.mem_clean_enabled else "0",
@@ -475,9 +497,12 @@ def build_victory_env(cfg: LauncherConfig, base_env: Optional[Dict[str, str]] = 
         }
     )
 
+    if DEFAULT_SKIP_FILE.exists():
+        env["VICTORY_LEAVE_OUT"] = f"@{skip_posix}"
+
     if is_amd:
-        if DEFAULT_RX580_FFX_DIR.exists():
-            env["VICTORY_FIDELITYFX_DIR"] = str(DEFAULT_RX580_FFX_DIR)
+        if (ffx_dir / "amd_fidelityfx_loader_dx12.dll").exists():
+            env["VICTORY_FIDELITYFX_DIR"] = str(ffx_dir)
         if cfg.amd_vram_safe:
             env["VICTORY_WINDOW_MAX"] = "1280x720"
             env["VICTORY_DISPLAY_MODE"] = "1280x720"
@@ -488,11 +513,41 @@ def build_victory_env(cfg: LauncherConfig, base_env: Optional[Dict[str, str]] = 
             env["VICTORY_DLSS_PRESET"] = cfg.dlss_preset
         if cfg.framegen == "fsr":
             env["VICTORY_FRAMEGEN_BACKEND"] = "fsr"
-            if DEFAULT_RX580_FFX_DIR.exists():
-                env["VICTORY_FIDELITYFX_DIR"] = str(DEFAULT_RX580_FFX_DIR)
+            if (ffx_dir / "amd_fidelityfx_loader_dx12.dll").exists():
+                env["VICTORY_FIDELITYFX_DIR"] = str(ffx_dir)
         elif cfg.framegen == "dlss":
             env["VICTORY_FRAMEGEN_BACKEND"] = "dlss"
     return env
+
+
+_RX580_CLI_CACHE: Dict[str, bool] = {}
+
+
+def _rx580_uses_translate(exe: str) -> bool:
+    """Detects whether the staged RX 580 executable uses `translate --cache` (v0.1.x / rx580-main-fps)
+    or `shaders`/`warm`/`preload` (simo-rx580 v0.2.x)."""
+    if exe in _RX580_CLI_CACHE:
+        return _RX580_CLI_CACHE[exe]
+    p = Path(exe)
+    if not p.exists():
+        return True
+    try:
+        cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run(
+            [exe, "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=cf,
+            timeout=5,
+        )
+        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        uses_translate = bool(re.search(r"^\s*translate\b", out, re.M)) and not bool(re.search(r"^\s*preload\b", out, re.M))
+        _RX580_CLI_CACHE[exe] = uses_translate
+        return uses_translate
+    except Exception:
+        return True
 
 
 def build_command(cfg: LauncherConfig, action: str) -> List[str]:
@@ -503,8 +558,8 @@ def build_command(cfg: LauncherConfig, action: str) -> List[str]:
     if action == "play":
         return [exe, "run", game_exe, "--execute", "--console", cfg.console]
 
-    if cfg.engine == "amd_rx580":
-        # victory-rx580 uses `translate --cache` for shaders and `--pipelines` for GPU PSO library
+    if cfg.engine == "amd_rx580" and _rx580_uses_translate(exe):
+        # victory-rx580 (rx580-main-fps) uses `translate --cache` for shaders and `--pipelines` for GPU PSO library
         if action == "shaders":
             return [exe, "translate", "--cache", "--jobs", str(cfg.shader_jobs), cfg.game_dir]
         if action in ("warm", "preload"):
@@ -525,12 +580,14 @@ def build_command(cfg: LauncherConfig, action: str) -> List[str]:
 
 
 def ensure_seeded_dirs(cfg: LauncherConfig) -> List[str]:
-    """Ensures profile, engine cache dir, and safe competitive settings.xml exist."""
+    """Ensures profile, engine cache dir, and initial settings.xml exist without overwriting user edits."""
     notes: List[str] = []
     data_dir = Path(cfg.data_dir)
     if not data_dir.exists() and DEFAULT_PROFILE_SRC.exists():
         shutil.copytree(DEFAULT_PROFILE_SRC, data_dir)
-        notes.append("Perfil base copiado para teste-manual\\perfil.")
+        notes.append("Perfil base copiado.")
+    else:
+        data_dir.mkdir(parents=True, exist_ok=True)
 
     cache_dir = Path(cfg.active_cache_dir())
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -540,22 +597,22 @@ def ensure_seeded_dirs(cfg: LauncherConfig) -> List[str]:
             shutil.copytree(DEFAULT_CACHE_SRC, cache_dir, dirs_exist_ok=True)
             notes.append("Cache NVIDIA pré-aquecido (159 MiB) restaurado.")
 
+    # Only seed settings.xml on first run so in-game user tweaks are NEVER overwritten!
     settings_dst = data_dir / "7952987A" / "storage" / "settings" / "settings.xml"
-    if DEFAULT_SETTINGS_SRC.exists():
+    if DEFAULT_SETTINGS_SRC.exists() and not settings_dst.exists():
         settings_dst.parent.mkdir(parents=True, exist_ok=True)
-        bak = settings_dst.with_suffix(".xml.orig.bak")
-        if settings_dst.exists() and not bak.exists():
-            shutil.copy2(settings_dst, bak)
         shutil.copy2(DEFAULT_SETTINGS_SRC, settings_dst)
+        notes.append("Perfil inicial settings.xml aplicado.")
     return notes
 
 
 def clear_engine_cache(cfg: LauncherConfig) -> None:
     """Clears compiled shaders/pipelines for the active engine while preserving saves."""
-    if cfg.engine == "amd_rx580":
-        cdir = Path(cfg.rx580_cache_dir)
+    exe = Path(cfg.active_exe())
+    if cfg.engine == "amd_rx580" or not exe.exists():
+        cdir = Path(cfg.active_cache_dir())
         if cdir.exists():
-            for sub in ("pipelines", "shaders"):
+            for sub in ("pipelines", "shaders", "translated"):
                 p = cdir / sub
                 if p.exists():
                     shutil.rmtree(p, ignore_errors=True)
@@ -563,7 +620,7 @@ def clear_engine_cache(cfg: LauncherConfig) -> None:
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     subprocess.run(
         build_command(cfg, "clear"),
-        cwd=str(Path(cfg.active_exe()).parent),
+        cwd=str(exe.parent),
         env=build_victory_env(cfg),
         creationflags=creationflags,
         check=True,
@@ -626,13 +683,14 @@ def inspect_cache_status(cache_dir: str, stream_cache_dir: str = "") -> CacheSta
     return st
 
 
-def backup_saves(data_dir: str, backups_root: Path = LAB_DIR / "backups-saves") -> Path:
+def backup_saves(data_dir: str, backups_root: Optional[Path] = None) -> Path:
     src = Path(data_dir)
     if not src.exists():
         raise FileNotFoundError(f"Pasta de saves não encontrada: {src}")
-    backups_root.mkdir(parents=True, exist_ok=True)
+    dest_root = backups_root if backups_root is not None else (LAB_DIR / "backups-saves" if LAB_DIR.exists() else DECK_USER_HOME / "backups-saves")
+    dest_root.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    dst = backups_root / f"save-backup-{stamp}.zip"
+    dst = dest_root / f"save-backup-{stamp}.zip"
     with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=5) as zf:
         for file in src.rglob("*"):
             if file.is_file():
@@ -878,8 +936,8 @@ def trim_working_set(target_pids: Optional[List[int]] = None) -> TrimResult:
 
 @dataclass
 class HardwareProfile:
-    gpu_name: str = "NVIDIA GeForce RTX 3060"
-    cpu_name: str = "AMD Ryzen 5 5600GT"
+    gpu_name: str = "GPU DirectX 12"
+    cpu_name: str = "CPU x64"
     recommended_engine: str = "nvidia"
     mesh_native: bool = True
 
@@ -888,24 +946,26 @@ def classify_gpu_engine(gpu_name: str) -> Tuple[str, bool]:
     """Classifies a GPU name into `nvidia`, `amd_rdna`, or `amd_rx580` (no mesh shaders)."""
     u = gpu_name.upper()
     if "NVIDIA" in u or "GEFORCE" in u or "RTX" in u or "GTX" in u:
-        if "GTX 10" in u or "GTX 9" in u or "GTX 16" in u and "1650" not in u and "1660" not in u:
-            return ("amd_rx580", False)
-        if "GTX 10" in u or "GTX 9" in u:
+        # Turing (GTX 1650/1660) & RTX 20/30/40/50 support Mesh Shaders natively;
+        # Pascal (GTX 10xx), Maxwell (GTX 9xx), Kepler (GTX 7xx) need Compute+VS fallback.
+        if re.search(r"GTX\s+(10\d{2}|9\d{2}|7\d{2}|6\d{2})", u) or "GT 1030" in u:
             return ("amd_rx580", False)
         return ("nvidia", True)
     if "RADEON" in u or "AMD" in u or "RX " in u:
         # RX 6000 / 7000 / 9000 = RDNA2+ (native mesh shaders)
         if re.search(r"RX\s+[679]\d{3}", u) or "RDNA 2" in u or "RDNA 3" in u or "RDNA 4" in u:
             return ("amd_rdna", True)
-        # RX 400 / 500 (RX 580, RX 570, RX 480), Vega, RX 5000 (RDNA1) -> no native mesh shaders
+        # RX 400 / 500 (RX 580, RX 570, RX 480), Vega, R9, RX 5000 (RDNA1) -> no native mesh shaders
         return ("amd_rx580", False)
+    if "ARC" in u and "INTEL" in u:
+        return ("amd_rdna", True)
     return ("nvidia", True)
 
 
 def detect_hardware_profile() -> HardwareProfile:
     """Detects primary discrete GPU (NVIDIA or AMD) and CPU instantaneously via Windows Registry."""
-    gpu = "NVIDIA GeForce RTX 3060"
-    cpu = "AMD Ryzen 5 5600GT"
+    gpu = "GPU DirectX 12"
+    cpu = "CPU x64"
 
     try:
         import winreg
@@ -922,7 +982,7 @@ def detect_hardware_profile() -> HardwareProfile:
                             names.append(str(desc).strip())
                 except OSError:
                     continue
-        discrete = [n for n in names if re.search(r"(RTX|GTX|RX\s+\d|RADEON\s+PRO|ARC\s+[AB]\d)", n, re.I)]
+        discrete = [n for n in names if re.search(r"(RTX|GTX|RX\s+\d|VEGA\s+\d|RADEON\s+VII|RADEON\s+PRO|R9\s+|ARC\s+[AB]\d)", n, re.I)]
         if discrete:
             gpu = discrete[0]
         elif names:

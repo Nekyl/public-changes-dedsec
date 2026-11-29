@@ -11,11 +11,15 @@ from core import (
     DEFAULT_RX580_FFX_DIR,
     LauncherConfig,
     PreloadProgress,
+    backup_saves,
     build_command,
     build_victory_env,
     classify_gpu_engine,
+    clear_engine_cache,
+    ensure_seeded_dirs,
     inspect_cache_status,
     query_system_ram,
+    resolve_fidelityfx_dir,
     trim_working_set,
 )
 from deps import inspect_dependencies
@@ -25,12 +29,16 @@ from updater import LocalVersion, PRESERVE_NAMES, UpdateCheckResult
 class EngineDeckTests(unittest.TestCase):
     def test_gpu_classification_covers_nvidia_rdna_and_rx580(self) -> None:
         self.assertEqual(classify_gpu_engine("NVIDIA GeForce RTX 3060"), ("nvidia", True))
+        self.assertEqual(classify_gpu_engine("NVIDIA GeForce GTX 1660 SUPER"), ("nvidia", True))
         self.assertEqual(classify_gpu_engine("AMD Radeon RX 7600"), ("amd_rdna", True))
         self.assertEqual(classify_gpu_engine("AMD Radeon RX 9060 XT"), ("amd_rdna", True))
+        self.assertEqual(classify_gpu_engine("Intel(R) Arc(TM) B580 Graphics"), ("amd_rdna", True))
         self.assertEqual(classify_gpu_engine("AMD Radeon RX 580 2048SP"), ("amd_rx580", False))
         self.assertEqual(classify_gpu_engine("Radeon RX 570 Series"), ("amd_rx580", False))
         self.assertEqual(classify_gpu_engine("AMD Radeon RX 5700 XT"), ("amd_rx580", False))
+        self.assertEqual(classify_gpu_engine("Radeon RX Vega 56"), ("amd_rx580", False))
         self.assertEqual(classify_gpu_engine("NVIDIA GeForce GTX 1070"), ("amd_rx580", False))
+        self.assertEqual(classify_gpu_engine("NVIDIA GeForce GTX 970"), ("amd_rx580", False))
 
     def test_defaults_engine_switching_and_roundtrip(self) -> None:
         cfg = LauncherConfig()
@@ -131,6 +139,54 @@ class EngineDeckTests(unittest.TestCase):
             self.assertEqual(loaded.commit, "12345678abcdef")
         uc = UpdateCheckResult(ok=True, update_available=True, local_commit="aaaa1111", remote_commit="bbbb2222")
         self.assertEqual((uc.short_local, uc.short_remote), ("aaaa1111", "bbbb2222"))
+
+    def test_clean_pc_settings_preservation_cache_clear_and_ffx_consistency(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cfg = LauncherConfig(
+                engine="amd_rx580",
+                victory_exe=str(root / "bin-v19-pgo" / "victory.exe"),
+                amd_rdna_exe=str(root / "bin-v19-pgo" / "victory.exe"),
+                rx580_exe=str(root / "bin-amd-rx580" / "victory-rx580.exe"),
+                data_dir=str(root / "perfil"),
+                cache_dir=str(root / "cache-nv"),
+                amd_cache_dir=str(root / "cache-amd"),
+                rx580_cache_dir=str(root / "cache-rx580"),
+            )
+            # 1. Seed settings.xml on first run, then verify user edits are preserved on subsequent launches!
+            ensure_seeded_dirs(cfg)
+            settings = root / "perfil" / "7952987A" / "storage" / "settings" / "settings.xml"
+            self.assertTrue(settings.exists())
+            settings.write_text("<custom-user-setting/>", encoding="utf-8")
+            ensure_seeded_dirs(cfg)
+            self.assertEqual(settings.read_text(encoding="utf-8"), "<custom-user-setting/>")
+
+            # 2. clear_engine_cache must work cleanly even if victory.exe hasn't been downloaded yet!
+            cfg.engine = "nvidia"
+            (root / "cache-nv" / "pipelines").mkdir(parents=True, exist_ok=True)
+            (root / "cache-nv" / "pipelines" / "host-pipelines.bin").write_bytes(b"1234")
+            clear_engine_cache(cfg)
+            self.assertFalse((root / "cache-nv" / "pipelines").exists())
+
+            # 3. backup_saves works without LAB_DIR
+            zip_out = backup_saves(cfg.data_dir, backups_root=root / "backups")
+            self.assertTrue(zip_out.exists())
+
+            # 4. FidelityFX DLLs staged in rx580/fidelityfx must be seen identically by deps AND all 3 engines
+            ffx = root / "bin-amd-rx580" / "fidelityfx"
+            ffx.mkdir(parents=True, exist_ok=True)
+            fake_pe = b"MZ" + b"\x00" * 16384
+            for dll in ("amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll"):
+                (ffx / dll).write_bytes(fake_pe)
+            self.assertEqual(resolve_fidelityfx_dir(cfg), ffx)
+            by_key = {d.key: d for d in inspect_dependencies(cfg)}
+            self.assertTrue(by_key["amd_fsr"].installed)
+            for eng in ("amd_rx580", "amd_rdna", "nvidia"):
+                cfg.set_engine(eng)
+                if eng == "nvidia":
+                    cfg.framegen = "fsr"
+                env = build_victory_env(cfg, base_env={})
+                self.assertEqual(env.get("VICTORY_FIDELITYFX_DIR"), str(ffx))
 
 
 if __name__ == "__main__":

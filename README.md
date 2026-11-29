@@ -8,10 +8,11 @@
 
 1. Clone ou baixe este repositório (`git clone https://github.com/luiksksk/public-changes-dedsec.git`).
 2. Abra **`Iniciar-Victory-Deck.cmd`** com dois cliques (baixa e instala **Python 3.12** e **Pillow** automaticamente se faltarem — ignora o atalho vazio da Microsoft Store).
-3. Clique em **`DEPENDÊNCIAS`** no topo do launcher para:
-   - baixar o **Direct3D 12 Agility SDK (`D3D12Core.dll`)** oficial da Microsoft;
-   - baixar **NVIDIA Streamline + DLSS 4** (para placas RTX) e **AMD FidelityFX SDK v2.4.0** (`FSR` + `FSR 3 Frame Gen 2x` para AMD e NVIDIA);
-   - compilar localmente os runtimes **`victory.exe` (`v19 PGO`)** e **`victory-rx580.exe` (sem Mesh Shaders)** com [`ferramentas/compilar-v19-e-rx580.ps1`](ferramentas/compilar-v19-e-rx580.ps1).
+3. Clique em **`DEPENDÊNCIAS`** (ou **`BAIXAR DEPS!`**) no topo do launcher e depois em **`BAIXAR TUDO FALTANDO`** para baixar automaticamente em 1 clique — **sem precisar de Rust nem Visual Studio**:
+   - os runtimes pré-compilados oficiais **`victory.exe`** (NVIDIA RTX / AMD RDNA2+) e **`victory-rx580.exe`** (AMD RX 580 sem Mesh Shaders);
+   - o **Direct3D 12 Agility SDK (`D3D12Core.dll`)** oficial da Microsoft;
+   - **NVIDIA Streamline + DLSS 4** (para placas RTX) e **AMD FidelityFX SDK v2.4.0** (`FSR` + `FSR 3 Frame Gen 2x` para AMD e NVIDIA).
+   *(Opcional: quem quiser compilar a variante `v19` com o patch HUD F3 colorido direto do código-fonte ainda pode usar [`ferramentas/compilar-v19-e-rx580.ps1`](ferramentas/compilar-v19-e-rx580.ps1).)*
 4. Clique em **`CONFIGURAR`**, aponte para a pasta do seu jogo (`game_scarlett_master.exe`), escolha o motor da sua placa e clique em **`JOGAR AGORA`**.
 
 ### Recursos Principais do Launcher (`launcher/`)

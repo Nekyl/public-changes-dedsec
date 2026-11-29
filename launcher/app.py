@@ -30,6 +30,8 @@ from updater import (
     check_github_updates,
 )
 from core import (
+    APP_ROOT,
+    CONFIG_PATH,
     ENGINE_META,
     ENGINE_PRESETS,
     LAB_DIR,
@@ -200,8 +202,12 @@ class DeckButton:
 class VictoryEngineDeckApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
+        first_run = not CONFIG_PATH.exists()
         self.cfg = LauncherConfig.load()
-        self.hw = HardwareProfile()
+        self.hw = detect_hardware_profile()
+        if first_run and "--preview" not in sys.argv:
+            self.cfg.set_engine(self.hw.recommended_engine)
+            self.cfg.save()
         self.cache_status = inspect_cache_status(self.cfg.active_cache_dir(), self.cfg.stream_cache_dir)
 
         self.game_proc: Optional[subprocess.Popen[str]] = None
@@ -221,7 +227,7 @@ class VictoryEngineDeckApp:
 
         self._setup_window()
         self._build_ui()
-        self._apply_hw(detect_hardware_profile())
+        self._apply_hw(self.hw)
         self._log("Victory Engine Deck pronto · Multi-GPU (NVIDIA + AMD + RX 580) · Trim 40s.")
         self._refresh_ui()
         threading.Thread(target=self._silent_update_check, daemon=True).start()
@@ -289,7 +295,7 @@ class VictoryEngineDeckApp:
             self.canvas, 14, 508, SIDEBAR_W - 28, 34, "BACKUP DOS SAVES (.ZIP)", (22, 30, 46), (28, 38, 58), self._on_backup_save, radius=8, font_size=9
         )
         self.btn_side_folders = DeckButton(
-            self.canvas, 14, 548, SIDEBAR_W - 28, 34, "ABRIR PASTAS DO LAB", (22, 30, 46), (28, 38, 58), self._on_open_folders, radius=8, font_size=9
+            self.canvas, 14, 548, SIDEBAR_W - 28, 34, "ABRIR PASTAS", (22, 30, 46), (28, 38, 58), self._on_open_folders, radius=8, font_size=9
         )
         self.btn_side_cfg = DeckButton(
             self.canvas, 14, 588, SIDEBAR_W - 28, 36, "CONFIGURAÇÕES AVANÇADAS", (26, 38, 58), (34, 50, 74), self.open_settings, radius=8, font_size=9
@@ -638,16 +644,30 @@ class VictoryEngineDeckApp:
             play_c2 = tuple(int(c * 0.78) for c in acc2)
             self.btn_play.set_style("INICIAR JOGO", play_c1, play_c2, outline=(*acc, 240), icon="play")  # type: ignore[arg-type]
             self.btn_play.set_enabled(True)
-            exe_ok = Path(self.cfg.active_exe()).exists()
+            exe_path = Path(self.cfg.active_exe())
+            exe_ok = exe_path.exists()
+            d3d_ok = (exe_path.parent / "D3D12" / "D3D12Core.dll").exists()
             game_ok = (Path(self.cfg.game_dir) / "game_scarlett_master.exe").exists()
+            if not exe_ok or not d3d_ok:
+                self.btn_top_deps.set_style(
+                    "BAIXAR DEPS!", (168, 92, 16), (218, 128, 22), outline=(255, 206, 86, 240), text_color=(255, 255, 255)
+                )
+            else:
+                self.btn_top_deps.set_style(
+                    "DEPENDÊNCIAS", (22, 32, 48), (30, 44, 66), outline=(50, 66, 94, 230)
+                )
             if not exe_ok:
-                self.canvas.itemconfigure(self.dot_status, fill=C_RED)
-                self.canvas.itemconfigure(self.txt_status, text="Executável ausente")
-                self.canvas.itemconfigure(self.txt_status_hint, text=_short_path(self.cfg.active_exe(), 34))
+                self.canvas.itemconfigure(self.dot_status, fill=C_AMBER)
+                self.canvas.itemconfigure(self.txt_status, text="Runtime ainda não baixado")
+                self.canvas.itemconfigure(self.txt_status_hint, text="Clique em BAIXAR DEPS! ou INICIAR JOGO para baixar em 1 clique.")
+            elif not d3d_ok:
+                self.canvas.itemconfigure(self.dot_status, fill=C_AMBER)
+                self.canvas.itemconfigure(self.txt_status, text="Falta D3D12Core.dll")
+                self.canvas.itemconfigure(self.txt_status_hint, text="Clique em BAIXAR DEPS! no topo para baixar o Agility SDK.")
             elif not game_ok:
                 self.canvas.itemconfigure(self.dot_status, fill=C_AMBER)
                 self.canvas.itemconfigure(self.txt_status, text="Pasta do jogo inválida")
-                self.canvas.itemconfigure(self.txt_status_hint, text="Aponte a pasta de game_scarlett_master.exe.")
+                self.canvas.itemconfigure(self.txt_status_hint, text="Clique em ALTERAR e aponte a pasta de game_scarlett_master.exe.")
             else:
                 self.canvas.itemconfigure(self.dot_status, fill=C_GREEN)
                 self.canvas.itemconfigure(self.txt_status, text="Pronto para iniciar")
@@ -757,10 +777,24 @@ class VictoryEngineDeckApp:
 
         exe = self.cfg.active_exe()
         if not Path(exe).exists():
-            messagebox.showerror("Binário não encontrado", f"Executável não encontrado:\n{exe}")
+            rt_key = "runtime_rx580" if self.cfg.engine == "amd_rx580" else "runtime_v19"
+            if messagebox.askyesno(
+                "Runtime ainda não baixado",
+                f"O executável {Path(exe).name} ainda não foi baixado neste PC.\n\n"
+                "Deseja abrir o Gerenciador de Dependências e baixar a versão oficial automaticamente agora?",
+            ):
+                self.open_dependencies(auto_install_keys=[rt_key, "d3d12_sdk"])
+            return
+        if not (Path(exe).parent / "D3D12" / "D3D12Core.dll").exists():
+            if messagebox.askyesno(
+                "Agility SDK (D3D12Core.dll) ausente",
+                "Falta o Direct3D 12 Agility SDK (D3D12Core.dll) ao lado do executável.\n\n"
+                "Deseja baixar automaticamente agora?",
+            ):
+                self.open_dependencies(auto_install_keys=["d3d12_sdk"])
             return
         if not (Path(self.cfg.game_dir) / "game_scarlett_master.exe").exists():
-            messagebox.showerror("Pasta inválida", f"game_scarlett_master.exe não encontrado em:\n{self.cfg.game_dir}")
+            messagebox.showerror("Pasta inválida", f"game_scarlett_master.exe não encontrado em:\n{self.cfg.game_dir}\n\nClique em ALTERAR e escolha a pasta do seu GTA VI.")
             return
         if find_runtime_pids():
             messagebox.showwarning("Instância já aberta", "Já existe um processo do VIctory em execução. Feche-o primeiro.")
@@ -787,8 +821,21 @@ class VictoryEngineDeckApp:
             return
         exe = self.cfg.active_exe()
         if not Path(exe).exists():
-            messagebox.showerror("Binário ausente", f"Não encontrei:\n{exe}")
+            rt_key = "runtime_rx580" if self.cfg.engine == "amd_rx580" else "runtime_v19"
+            if messagebox.askyesno(
+                "Runtime ainda não baixado",
+                f"O executável {Path(exe).name} ainda não foi baixado neste PC.\n\n"
+                "Deseja baixar automaticamente agora pelo Gerenciador de Dependências?",
+            ):
+                self.open_dependencies(auto_install_keys=[rt_key, "d3d12_sdk"])
             return
+        if action in ("shaders", "preload") or self.cfg.engine == "amd_rx580":
+            if not (Path(self.cfg.game_dir) / "game_scarlett_master.exe").exists():
+                messagebox.showerror(
+                    "Pasta do jogo não configurada",
+                    f"game_scarlett_master.exe não encontrado em:\n{self.cfg.game_dir}\n\nClique em ALTERAR antes de aquecer shaders.",
+                )
+                return
 
         for note in ensure_seeded_dirs(self.cfg):
             self._log(note)
@@ -895,12 +942,26 @@ class VictoryEngineDeckApp:
             self._log(f"{tag}: Working Set verificado (RAM livre {res.free_after_gib:.1f} GiB).")
 
     def _on_pick_game_dir(self) -> None:
-        chosen = filedialog.askdirectory(title="Selecione a pasta do GTA VI", initialdir=self.cfg.game_dir)
-        if chosen:
-            self.cfg.game_dir = chosen
-            self.cfg.save()
-            self._log(f"Pasta do jogo: {_short_path(chosen, 36)}")
-            self._refresh_ui()
+        init_dir = self.cfg.game_dir if Path(self.cfg.game_dir).exists() else str(Path.home())
+        chosen = filedialog.askdirectory(title="Selecione a pasta do GTA VI (com game_scarlett_master.exe)", initialdir=init_dir)
+        if not chosen:
+            return
+        p = Path(chosen)
+        if not (p / "game_scarlett_master.exe").exists():
+            # Check one level deeper in case user picked the parent directory
+            nested = next((d for d in p.iterdir() if d.is_dir() and (d / "game_scarlett_master.exe").exists()), None)
+            if nested is not None:
+                p = nested
+            else:
+                messagebox.showwarning(
+                    "Arquivo não encontrado",
+                    f"game_scarlett_master.exe não foi encontrado em:\n{p}\n\n"
+                    "O caminho foi salvo mesmo assim, mas selecione a pasta exata onde o jogo está extraído.",
+                )
+        self.cfg.game_dir = str(p)
+        self.cfg.save()
+        self._log(f"Pasta do jogo: {_short_path(str(p), 36)}")
+        self._refresh_ui()
 
     def _on_backup_save(self) -> None:
         try:
@@ -910,12 +971,26 @@ class VictoryEngineDeckApp:
         except Exception as exc:
             messagebox.showerror("Erro no Backup", str(exc))
 
+    def _open_folder_safe(self, path: str, create_if_missing: bool = False) -> None:
+        p = Path(path)
+        if create_if_missing:
+            try:
+                p.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                messagebox.showerror("Erro ao criar pasta", f"Não foi possível criar:\n{p}\n\n{exc}")
+                return
+        if not p.exists():
+            messagebox.showinfo("Pasta não encontrada", f"A pasta ainda não existe:\n{p}")
+            return
+        os.startfile(str(p))
+
     def _on_open_folders(self) -> None:
         menu = tk.Menu(self.root, tearoff=0, bg=C_MODAL, fg=C_TEXT, activebackground="#1E304C", activeforeground="#FFFFFF")
-        menu.add_command(label="Pasta do Laboratório (atalhos e binários)", command=lambda: os.startfile(str(LAB_DIR)))
-        menu.add_command(label="Pasta do Jogo (GTA VI)", command=lambda: os.startfile(self.cfg.game_dir))
-        menu.add_command(label=f"Pasta do Cache ({ENGINE_META[self.cfg.engine]['name']})", command=lambda: os.startfile(self.cfg.active_cache_dir()))
-        menu.add_command(label="Pasta de Saves (perfil)", command=lambda: os.startfile(self.cfg.data_dir))
+        base_dir = str(LAB_DIR if LAB_DIR.exists() else APP_ROOT)
+        menu.add_command(label="Pasta do Launcher (atalhos e binários)", command=lambda: self._open_folder_safe(base_dir))
+        menu.add_command(label="Pasta do Jogo (GTA VI)", command=lambda: self._open_folder_safe(self.cfg.game_dir))
+        menu.add_command(label=f"Pasta do Cache ({ENGINE_META[self.cfg.engine]['name']})", command=lambda: self._open_folder_safe(self.cfg.active_cache_dir(), create_if_missing=True))
+        menu.add_command(label="Pasta de Saves (perfil)", command=lambda: self._open_folder_safe(self.cfg.data_dir, create_if_missing=True))
         menu.tk_popup(self.root.winfo_rootx() + 240, self.root.winfo_rooty() + 545)
 
     # ---- Engine-Aware Custom Settings Modal ----
@@ -994,6 +1069,7 @@ class VictoryEngineDeckApp:
             "rx580_force_fallback": tk.StringVar(value="Forçado (Sem Mesh)" if self.cfg.rx580_force_fallback else "Automático"),
             "mem_interval": tk.StringVar(value=f"{self.cfg.mem_clean_interval_s}s" if self.cfg.mem_clean_enabled else "Desligada"),
             "warm_jobs": tk.StringVar(value=str(self.cfg.warm_jobs)),
+            "amd_rdna_exe": tk.StringVar(value=self.cfg.amd_rdna_exe),
         }
 
         if eng == "nvidia":
@@ -1041,19 +1117,21 @@ class VictoryEngineDeckApp:
             tk.Label(left, text=hint, bg=C_MODAL, fg=C_MUTED, font=("Segoe UI", 7)).pack(anchor="w")
             ttk.Combobox(r, textvariable=v[vkey], values=options, state="readonly", width=21, style="Deck.TCombobox").pack(side="right", padx=(10, 0))
 
+        lbl_amd_exe: Optional[tk.Label] = None
         # Optional custom binary picker for AMD RDNA2+ (e.g. RAZDA4A_XEN.exe)
         if eng == "amd_rdna":
             bf = tk.Frame(outer, bg="#131B2A", highlightbackground="#293A56", highlightthickness=1, padx=10, pady=8)
             bf.pack(fill="x", pady=(6, 0))
             tk.Label(bf, text="EXECUTÁVEL AMD RDNA2+ (padrão: v19 PGO · opcional: RAZDA4A_XEN.exe)", bg="#131B2A", fg=C_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w")
-            lbl_exe = tk.Label(bf, text=_short_path(self.cfg.amd_rdna_exe, 56), bg="#131B2A", fg=C_TEXT, font=("Consolas", 8))
-            lbl_exe.pack(side="left", pady=(2, 0))
+            lbl_amd_exe = tk.Label(bf, text=_short_path(v["amd_rdna_exe"].get(), 56), bg="#131B2A", fg=C_TEXT, font=("Consolas", 8))
+            lbl_amd_exe.pack(side="left", pady=(2, 0))
 
             def pick_amd_exe() -> None:
                 p = filedialog.askopenfilename(title="Escolher victory.exe ou RAZDA4A_XEN.exe", filetypes=[("Executável", "*.exe")], parent=win)
                 if p:
-                    self.cfg.amd_rdna_exe = p
-                    lbl_exe.configure(text=_short_path(p, 56))
+                    v["amd_rdna_exe"].set(p)
+                    if lbl_amd_exe is not None:
+                        lbl_amd_exe.configure(text=_short_path(p, 56))
 
             tk.Button(
                 bf, text="TROCAR .EXE", bg="#24334C", fg=C_TEXT, relief="flat", padx=10, pady=3, font=("Segoe UI", 8, "bold"), cursor="hand2", command=pick_amd_exe
@@ -1079,6 +1157,9 @@ class VictoryEngineDeckApp:
             v["rx580_force_fallback"].set("Forçado (Sem Mesh)")
             v["mem_interval"].set("40s")
             v["warm_jobs"].set("4")
+            v["amd_rdna_exe"].set(fresh.amd_rdna_exe)
+            if lbl_amd_exe is not None:
+                lbl_amd_exe.configure(text=_short_path(fresh.amd_rdna_exe, 56))
 
         def do_clear_cache() -> None:
             if not messagebox.askyesno("Limpar Cache", f"Limpar shaders/pipelines de [{meta['name']}]? Seus saves ficam intactos.", parent=win):
@@ -1100,6 +1181,7 @@ class VictoryEngineDeckApp:
             self.cfg.hud_panel = v["hud_panel"].get() == "Ligado"
             self.cfg.shader_banner = v["shader_banner"].get() == "Ligado"
             self.cfg.amd_vram_safe = v["amd_vram_safe"].get().startswith("Ligado")
+            self.cfg.amd_rdna_exe = v["amd_rdna_exe"].get()
             self.cfg.rx580_fsr = v["rx580_fsr"].get()
             self.cfg.rx580_mip_drop = int(v["rx580_mip_drop"].get())
             self.cfg.rx580_audio_off = v["rx580_audio_off"].get().startswith("Desligado")
@@ -1149,8 +1231,14 @@ class VictoryEngineDeckApp:
         self.ui_queue.put(apply)
 
     def _restart_launcher(self) -> None:
+        if (self.game_proc and self.game_proc.poll() is None) or (self.job_proc and self.job_proc.poll() is None):
+            messagebox.showwarning("Processo ativo", "Encerre o jogo ou o aquecimento antes de reiniciar o launcher.")
+            return
         try:
-            subprocess.Popen([sys.executable, str(Path(__file__).resolve())], cwd=str(Path(__file__).resolve().parent))
+            py_exe = Path(sys.executable)
+            pyw_exe = py_exe.parent / "pythonw.exe"
+            runner = str(pyw_exe if pyw_exe.exists() else py_exe)
+            subprocess.Popen([runner, str(Path(__file__).resolve())], cwd=str(Path(__file__).resolve().parent))
             self.root.destroy()
         except Exception as exc:
             messagebox.showerror("Erro ao reiniciar", str(exc))
@@ -1298,7 +1386,11 @@ class VictoryEngineDeckApp:
                         append_log(msg)
                         lbl_status.configure(text=msg, fg=C_GREEN if ok else C_RED)
                         if ok:
-                            btn_restart.pack(side="right", padx=(0, 8))
+                            self.btn_top_updates.set_style(
+                                "ATUALIZAÇÕES", (22, 32, 48), (30, 44, 66), outline=(50, 66, 94, 230)
+                            )
+                            if not btn_restart.winfo_ismapped():
+                                btn_restart.pack(side="right", padx=(0, 8))
                             self._log("Launcher atualizado pelo GitHub! Reinicie para aplicar.")
 
                 self.ui_queue.put(done)
@@ -1312,7 +1404,7 @@ class VictoryEngineDeckApp:
 
     # ---- Dependencies Manager Modal ----
 
-    def open_dependencies(self) -> None:
+    def open_dependencies(self, auto_install_keys: Optional[List[str]] = None) -> None:
         if self.deps_win is not None and self.deps_win.winfo_exists():
             self.deps_win.lift()
             return
@@ -1337,7 +1429,7 @@ class VictoryEngineDeckApp:
         tk.Label(outer, text="BAIXAR E VERIFICAR DEPENDÊNCIAS", bg=C_MODAL, fg=hex_acc, font=("Segoe UI", 12, "bold")).pack(anchor="w")
         tk.Label(
             outer,
-            text="Baixa SDKs oficiais (Microsoft Direct3D 12, NVIDIA DLSS, AMD FidelityFX FSR) e verifica os runtimes locais.",
+            text="Baixa os runtimes oficiais (v19 / RX 580) e SDKs (Direct3D 12, NVIDIA DLSS, AMD FidelityFX) em 1 clique.",
             bg=C_MODAL,
             fg=C_MUTED,
             font=("Segoe UI", 8),
@@ -1358,6 +1450,16 @@ class VictoryEngineDeckApp:
             log_box.configure(state="disabled")
 
         busy = {"flag": False}
+        footer = tk.Frame(outer, bg=C_MODAL)
+        btn_recheck = tk.Button(footer, text="REVERIFICAR", bg="#1C273B", fg=C_TEXT, relief="flat", padx=12, pady=7, font=("Segoe UI", 8, "bold"), cursor="hand2")
+        btn_all = tk.Button(footer, text="BAIXAR TUDO FALTANDO", bg=hex_acc, fg="#081018", relief="flat", padx=16, pady=7, font=("Segoe UI", 9, "bold"), cursor="hand2")
+
+        def sync_footer() -> None:
+            if not win.winfo_exists():
+                return
+            st = "disabled" if busy["flag"] else "normal"
+            btn_recheck.configure(state=st)
+            btn_all.configure(state=st)
 
         def render_list() -> None:
             if not win.winfo_exists():
@@ -1396,6 +1498,7 @@ class VictoryEngineDeckApp:
                     command=lambda k=item.key, n=item.name: run_install([k], n),
                 )
                 btn.pack(side="right", padx=(8, 0))
+            sync_footer()
 
         def run_install(keys: List[str], label: str) -> None:
             if busy["flag"]:
@@ -1420,23 +1523,29 @@ class VictoryEngineDeckApp:
             threading.Thread(target=work, daemon=True).start()
 
         def install_all_missing() -> None:
-            missing = [it.key for it in inspect_dependencies(self.cfg) if not it.installed and it.key not in ("runtime_v19", "runtime_rx580")]
+            # Ordered so runtimes download BEFORE get-d3d12 / get-dlss!
+            by_key = {it.key: it for it in inspect_dependencies(self.cfg)}
+            active_rt = "runtime_rx580" if self.cfg.engine == "amd_rx580" else "runtime_v19"
+            plan = ["python_pkgs", active_rt, "d3d12_sdk", "amd_fsr"]
+            if self.cfg.engine == "nvidia":
+                plan.append("nvidia_dlss")
+            missing = [k for k in plan if k in by_key and not by_key[k].installed]
             if not missing:
-                append_log("Todos os SDKs e pacotes obrigatórios já estão instalados!")
+                append_log(f"Todas as dependências do modo [{ENGINE_META[self.cfg.engine]['name']}] já estão instaladas!")
                 return
-            run_install(missing, f"Baixando {len(missing)} dependência(s) faltando")
+            run_install(missing, f"Baixando {len(missing)} dependência(s) do modo {ENGINE_META[self.cfg.engine]['name']}")
+
+        btn_recheck.configure(command=render_list)
+        btn_all.configure(command=install_all_missing)
+        btn_recheck.pack(side="left")
+        btn_all.pack(side="right")
+        footer.pack(fill="x")
 
         render_list()
-        append_log("Verificação concluída. Clique em BAIXAR em qualquer item ou em BAIXAR TUDO FALTANDO.")
-
-        footer = tk.Frame(outer, bg=C_MODAL)
-        footer.pack(fill="x")
-        tk.Button(
-            footer, text="REVERIFICAR", bg="#1C273B", fg=C_TEXT, relief="flat", padx=12, pady=7, font=("Segoe UI", 8, "bold"), cursor="hand2", command=render_list
-        ).pack(side="left")
-        tk.Button(
-            footer, text="BAIXAR TUDO FALTANDO", bg=hex_acc, fg="#081018", relief="flat", padx=16, pady=7, font=("Segoe UI", 9, "bold"), cursor="hand2", command=install_all_missing
-        ).pack(side="right")
+        if auto_install_keys:
+            run_install(auto_install_keys, "Baixando runtime e dependências obrigatórias")
+        else:
+            append_log("Verificação concluída. Clique em BAIXAR em qualquer item ou em BAIXAR TUDO FALTANDO.")
 
     def _on_close(self) -> None:
         if self.job_proc is not None and self.job_proc.poll() is None:
