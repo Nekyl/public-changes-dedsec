@@ -209,14 +209,14 @@ def inspect_dependencies(cfg: LauncherConfig) -> List[DependencyItem]:
         )
     )
 
-    # 5. Runtime VIctory v20 (NVIDIA RTX & AMD RDNA2+)
+    # 5. Runtime VIctory v21 (NVIDIA RTX & AMD RDNA2+)
     nv_exe = Path(cfg.victory_exe)
     nv_ok = _is_valid_pe(nv_exe)
     items.append(
         DependencyItem(
             key="runtime_v19",
-            name="Runtime VIctory v20 RTX / RDNA2+ (victory.exe)",
-            description="Baixa pré-compilado oficial (VIctory-NVIDIA v2026.11.29.05+) em 1 clique.",
+            name="Runtime VIctory v21 RTX / RDNA2+ (victory.exe)",
+            description="Baixa pré-compilado oficial (VIctory-NVIDIA v2026.11.30.01+) em 1 clique.",
             installed=nv_ok,
             detail=f"Pronto ({nv_exe.stat().st_size / (1024 * 1024):.1f} MiB)" if nv_ok else "Ausente — clique em BAIXAR",
             optional=(cfg.engine == "amd_rx580"),
@@ -293,7 +293,7 @@ def _install_runtime_v19(cfg: LauncherConfig, log: Callable[[str], None], cf: in
     except Exception as exc:
         log(f"Download direto falhou ({exc}), tentando compilação local...")
 
-    return _compile_runtime_fallback("v20", log, cf)
+    return _compile_runtime_fallback("v21", log, cf)
 
 
 def _extract_rx580_zip(raw: bytes, dst: Path, tag: str, log: Callable[[str], None]) -> Tuple[bool, str]:
