@@ -18,10 +18,12 @@ from core import (
     build_victory_env,
     classify_gpu_engine,
     clear_engine_cache,
+    detect_drive_is_hdd,
     ensure_seeded_dirs,
     inspect_cache_status,
     query_system_ram,
     resolve_fidelityfx_dir,
+    resolve_storage_plan,
     trim_working_set,
 )
 from deps import get_pe_file_version, inspect_dependencies, is_agility_sdk_current
@@ -369,10 +371,10 @@ class EngineDeckTests(unittest.TestCase):
             self.assertEqual(repaired.game_dir, str(fake_game_dir))
             self.assertNotEqual(Path(repaired.amd_rdna_exe).name.lower(), "game_scarlett_master.exe")
 
-    def test_v20_switches_hydra_rage9_and_presets(self) -> None:
-        # Default NVIDIA v20 preset enables v20 CPU hotpath switches + Hydra RAGE 9 controls
-        nv = LauncherConfig(engine="nvidia")
-        env = build_victory_env(nv, base_env={})
+    def test_v21_switches_hydra_stage15_adapter_cache_and_hdd_turbo(self) -> None:
+        # 1. Default NVIDIA v21 preset enables stack9 + #3838 + #3850 + v20 CPU hotpath + 11 Hydra stage15 controls
+        nv = LauncherConfig(engine="nvidia", hdd_mode="off")
+        env = build_victory_env(nv, base_env={}, detected_vram_gib=12.0, detected_cpu_threads=12, detected_ram_gib=24.0)
         for k in (
             "VICTORY_SWEEP_ASIDE",
             "VICTORY_QUEUE_POST",
@@ -384,32 +386,116 @@ class EngineDeckTests(unittest.TestCase):
             "VICTORY_FAULT_UNLOCKED",
             "VICTORY_COPY_BESIDE",
             "VICTORY_STORE_BESIDE",
+            "VICTORY_CARD_ALL",
+            "VICTORY_UAV_FOLD",
+            "VICTORY_WAIT_SHARE",
+            "VICTORY_QUIET_WAITS",
+            "VICTORY_TABLE_SAME",
+            "VICTORY_MAP_ONCE",
+            "VICTORY_WC_NO_BACK_PC",
+            "VICTORY_CARD_CPU_LAZY",
         ):
-            self.assertEqual(env.get(k), "1", f"{k} must be 1 in v20")
+            self.assertEqual(env.get(k), "1", f"{k} must be 1 in v21")
+        self.assertEqual(env.get("VICTORY_CARD_CPU_FILE"), "0")
+        self.assertEqual(env.get("VICTORY_COMPILE_MEMORY"), "0")
+        self.assertEqual(env.get("VICTORY_WC_PIECES"), "2")
+        self.assertEqual(env.get("VICTORY_UNIFIED_BACK"), "wc,coherent,cpu-only,unknown")
         self.assertEqual(env.get("VICTORY_RO_BAR"), "0")
+        # 12 GB FG OFF leaves texture room native (~93%) and avoids 3000 MB soft-eviction thrash
+        self.assertNotIn("VICTORY_TEXTURE_SOFT_MB", env)
+        self.assertNotIn("VICTORY_TEXTURE_ROOM_PERCENT", env)
+        self.assertNotIn("VICTORY_UNDER_THREADS", env)
+        # All 11 Hydra stage15 RAGE 9 controls active
         self.assertEqual(env.get("VICTORY_LOW_SHADOWS"), "2")
         self.assertEqual(env.get("VICTORY_LOW_VOLUMETRIC"), "1")
         self.assertEqual(env.get("VICTORY_LOD_SCALE"), "0.25")
         self.assertEqual(env.get("VICTORY_SMALL_CULL"), "2.0")
         self.assertEqual(env.get("VICTORY_VEHICLE_LOD_BIAS"), "2.0")
+        self.assertEqual(env.get("VICTORY_VOLUMETRIC_QUALITY"), "0")
+        self.assertEqual(env.get("VICTORY_TREE_QUALITY"), "0")
+        self.assertEqual(env.get("VICTORY_TREE_TESS"), "0")
+        self.assertEqual(env.get("VICTORY_GRASS_SHADOWS"), "0")
+        self.assertEqual(env.get("VICTORY_SHADOW_EXTRAS"), "0")
+        self.assertEqual(env.get("VICTORY_TESS_LOW"), "1")
 
-        # v20 20 FPS TURBO preset sets DLSS UltraPerformance K + Hydra ON + aggressive cull
+        # 2. v21 20 FPS TURBO preset sets DLSS UltraPerformance K + all 11 Hydra controls + aggressive cull
         nv.apply_preset("maxfps")
         env_turbo = build_victory_env(nv, base_env={})
         self.assertEqual(env_turbo.get("VICTORY_DLSS_MODE"), "ultraperformance")
         self.assertEqual(env_turbo.get("VICTORY_LOW_SHADOWS"), "2")
         self.assertEqual(env_turbo.get("VICTORY_SMALL_CULL"), "4.5")
+        self.assertEqual(env_turbo.get("VICTORY_TESS_LOW"), "1")
 
-        # v20 ORIGINAL preset disables all Hydra RAGE 9 overrides cleanly
+        # 3. v21 ORIGINAL preset disables all 11 Hydra RAGE 9 overrides cleanly
         nv.apply_preset("qualidade")
         nv.ro_bar_rebar = True
         env_orig = build_victory_env(nv, base_env={})
-        self.assertNotIn("VICTORY_LOW_SHADOWS", env_orig)
-        self.assertNotIn("VICTORY_LOW_VOLUMETRIC", env_orig)
-        self.assertNotIn("VICTORY_LOD_SCALE", env_orig)
-        self.assertNotIn("VICTORY_SMALL_CULL", env_orig)
-        self.assertNotIn("VICTORY_VEHICLE_LOD_BIAS", env_orig)
+        for k in (
+            "VICTORY_LOW_SHADOWS",
+            "VICTORY_LOW_VOLUMETRIC",
+            "VICTORY_LOD_SCALE",
+            "VICTORY_SMALL_CULL",
+            "VICTORY_VEHICLE_LOD_BIAS",
+            "VICTORY_VOLUMETRIC_QUALITY",
+            "VICTORY_TREE_QUALITY",
+            "VICTORY_TREE_TESS",
+            "VICTORY_GRASS_SHADOWS",
+            "VICTORY_SHADOW_EXTRAS",
+            "VICTORY_TESS_LOW",
+        ):
+            self.assertNotIn(k, env_orig)
         self.assertEqual(env_orig.get("VICTORY_RO_BAR"), "1")
+
+        # 4. Modo HD Turbo: pure HDD disables writeback DiskCache; Hybrid SSD+HDD routes DiskCache to SSD!
+        hdd_cfg = LauncherConfig(engine="nvidia", game_dir=r"E:\GTA6", stream_cache_dir=r"E:\Cache", hdd_mode="auto")
+        pure_hdd = resolve_storage_plan(hdd_cfg, game_is_hdd_override=True, cache_is_hdd_override=True, ssd_fallback_override=None)
+        # Note: if local PC has an SSD with >=25 GB free, ssd_fallback_override=None still queries find_best_ssd_cache_root;
+        # verify both Hybrid SSD+HDD and Pure-HDD env paths explicitly via direct storage_plan injection:
+        pure_plan = {
+            "game_drive": "E",
+            "game_is_hdd": True,
+            "hdd_turbo_active": True,
+            "hybrid_ssd_cache": False,
+            "effective_stream_cache_dir": "",
+            "effective_stream_cache_mb": "0",
+            "short_badge": "HD (E:) · Turbo (RAM 512K)",
+            "label": "HD Mecânico",
+            "is_warning": True,
+        }
+        env_pure_hdd = build_victory_env(hdd_cfg, base_env={}, storage_plan=pure_plan, detected_ram_gib=16.0)
+        self.assertEqual(env_pure_hdd["VICTORY_DSTORAGE_HDD"], "1")
+        self.assertEqual(env_pure_hdd["VICTORY_DSTORAGE_IO_CONCURRENCY"], "1")
+        self.assertEqual(env_pure_hdd["VICTORY_DSTORAGE_ELEVATOR_WINDOW"], "128")
+        self.assertEqual(env_pure_hdd["VICTORY_DSTORAGE_SLAB_KB"], "512")
+        self.assertEqual(env_pure_hdd["VICTORY_DSTORAGE_SLAB_BUDGET_MB"], "256")
+        self.assertEqual(env_pure_hdd["VICTORY_DSTORAGE_CACHE_DIR"], "")
+        self.assertEqual(env_pure_hdd["VICTORY_DSTORAGE_CACHE_MB"], "0")
+        self.assertEqual(env_pure_hdd["VICTORY_CARD_CPU_FILE"], "0")
+
+        hybrid_plan = resolve_storage_plan(
+            LauncherConfig(engine="nvidia", game_dir=r"E:\GTA6", stream_cache_dir=r"C:\VIctoryStreamCache", hdd_mode="auto"),
+            game_is_hdd_override=True,
+            cache_is_hdd_override=False,
+        )
+        self.assertTrue(hybrid_plan["hdd_turbo_active"])
+        self.assertTrue(hybrid_plan["hybrid_ssd_cache"])
+        self.assertEqual(hybrid_plan["effective_stream_cache_dir"], r"C:\VIctoryStreamCache")
+        self.assertEqual(hybrid_plan["effective_stream_cache_mb"], "20480")
+        self.assertTrue(pure_hdd["hdd_turbo_active"])
+
+        # Drive detector returns None for invalid paths and bool on C:\
+        self.assertIsNone(detect_drive_is_hdd("relative/path"))
+        self.assertIsInstance(detect_drive_is_hdd(r"C:\Windows"), bool)
+
+        # 5. Adapter-keyed pipeline library layout (v2026.11.30.01 pipelines/adapters/<id>/host-pipelines.bin)
+        with tempfile.TemporaryDirectory() as td:
+            cdir = Path(td)
+            ap = cdir / "pipelines" / "adapters" / "hardware-10de-2504"
+            ap.mkdir(parents=True, exist_ok=True)
+            (ap / "host-pipelines.bin").write_bytes(b"\x00" * (12 * 1024 * 1024))
+            st = inspect_cache_status(str(cdir))
+            self.assertGreaterEqual(st.host_pipelines_mib, 12.0)
+            self.assertTrue(st.is_warm)
 
 
 if __name__ == "__main__":

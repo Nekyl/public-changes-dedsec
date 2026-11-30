@@ -51,6 +51,7 @@ from core import (
     query_commit_limit_gib,
     query_process_ram,
     query_system_ram,
+    resolve_storage_plan,
     trim_working_set,
 )
 
@@ -320,10 +321,11 @@ class VictoryEngineDeckApp:
             ey += 76
 
         # Hardware Auto-Detect card contents (y = 344..492)
-        self.canvas.create_text(26, 362, anchor="w", text="HARDWARE DETECTADO", fill=C_CYAN, font=("Segoe UI", 8, "bold"))
-        self.txt_hw_gpu = self.canvas.create_text(26, 384, anchor="w", text="Detectando GPU...", fill=C_TEXT, font=("Segoe UI", 9, "bold"), width=186)
-        self.txt_hw_cpu = self.canvas.create_text(26, 420, anchor="w", text="Detectando CPU...", fill=C_MUTED, font=("Segoe UI", 8), width=186)
-        self.txt_hw_mesh = self.canvas.create_text(26, 456, anchor="w", text="Mesh Shaders: verificando...", fill=C_GREEN, font=("Consolas", 8, "bold"), width=186)
+        self.canvas.create_text(26, 360, anchor="w", text="HARDWARE DETECTADO", fill=C_CYAN, font=("Segoe UI", 8, "bold"))
+        self.txt_hw_gpu = self.canvas.create_text(26, 381, anchor="w", text="Detectando GPU...", fill=C_TEXT, font=("Segoe UI", 9, "bold"), width=186)
+        self.txt_hw_cpu = self.canvas.create_text(26, 413, anchor="w", text="Detectando CPU...", fill=C_MUTED, font=("Segoe UI", 8), width=186)
+        self.txt_hw_mesh = self.canvas.create_text(26, 444, anchor="w", text="Mesh Shaders: verificando...", fill=C_GREEN, font=("Consolas", 8, "bold"), width=186)
+        self.txt_hw_disk = self.canvas.create_text(26, 469, anchor="w", text="Disco: verificando...", fill=C_GREEN, font=("Consolas", 8, "bold"), width=186)
 
         # Sidebar bottom utility buttons (y = 508..630)
         self.btn_side_backup = DeckButton(
@@ -620,8 +622,9 @@ class VictoryEngineDeckApp:
                 or self.cfg.rage_low_volumetric
                 or self.cfg.rage_lod_scale != "off"
                 or self.cfg.rage_small_cull != "off"
+                or self.cfg.rage_foliage_turbo
             )
-            hydra_tag = " · Hydra RAGE 9" if hydra_on else ""
+            hydra_tag = " · Hydra 11x" if (hydra_on and self.cfg.rage_foliage_turbo) else (" · Hydra RAGE 9" if hydra_on else "")
             summary = f"{self.cfg.console.upper()} · DLSS {dlss_short} {self.cfg.dlss_preset.upper()}{hydra_tag} · {fg}"
         elif eng == "amd_rdna":
             safe = "720p 8GB Seguro" if self.cfg.amd_vram_safe else "1080p Padrão"
@@ -632,11 +635,28 @@ class VictoryEngineDeckApp:
             summary = f"{self.cfg.console.upper()} · {self.cfg.rx580_output} · THIN=1 + Skip RT · FSR {fsr_short} · MipDrop {self.cfg.rx580_mip_drop}"
         self.canvas.itemconfigure(self.txt_profile_summary, text=summary, fill=hex_col)
 
+        # Storage detection (SSD/NVMe vs Mechanical HDD -> Modo HD Turbo badge)
+        storage_plan = resolve_storage_plan(self.cfg)
+        self.canvas.itemconfigure(
+            self.txt_hw_disk,
+            text=str(storage_plan["short_badge"]),
+            fill=C_AMBER if bool(storage_plan["is_warning"]) else C_GREEN,
+        )
+
         # Engine-specific cache status
-        self.cache_status = inspect_cache_status(self.cfg.active_cache_dir(), self.cfg.stream_cache_dir)
+        eff_stream_dir = str(storage_plan["effective_stream_cache_dir"])
+        self.cache_status = inspect_cache_status(self.cfg.active_cache_dir(), eff_stream_dir)
         self.canvas.itemconfigure(self.txt_cache_status, text=self.cache_status.summary())
-        stream_txt = f"NVMe Cache: {self.cache_status.stream_cache_gib:.1f} GiB" if self.cache_status.stream_cache_gib > 0.1 else ""
-        self.canvas.itemconfigure(self.txt_stream_cache, text=stream_txt)
+        if bool(storage_plan["hdd_turbo_active"]):
+            stream_txt = (
+                f"HD TURBO + SSD ({self.cache_status.stream_cache_gib:.1f} GiB)"
+                if bool(storage_plan["hybrid_ssd_cache"])
+                else "MODO HD TURBO (Slabs 512K)"
+            )
+            self.canvas.itemconfigure(self.txt_stream_cache, text=stream_txt, fill=C_AMBER)
+        else:
+            stream_txt = f"NVMe Cache: {self.cache_status.stream_cache_gib:.1f} GiB" if self.cache_status.stream_cache_gib > 0.1 else ""
+            self.canvas.itemconfigure(self.txt_stream_cache, text=stream_txt, fill=C_CYAN)
 
         # Warming button subtitles adapt to RX 580 vs v20
         if eng == "amd_rx580":
@@ -1222,7 +1242,7 @@ class VictoryEngineDeckApp:
         win.title(f"Configurações · {meta['name']}")
         win.configure(bg=C_MODAL)
         win.resizable(False, False)
-        mw, mh = 720, 710
+        mw, mh = 720, 742
         px = self.root.winfo_x() + (WIN_W - mw) // 2
         py = max(8, self.root.winfo_y() + (WIN_H - mh) // 2)
         win.geometry(f"{mw}x{mh}+{max(0, px)}+{py}")
@@ -1276,6 +1296,11 @@ class VictoryEngineDeckApp:
         port_lbl = {"auto": "Automático", "on": "Ligado (1)", "off": "Desligado (0)"}
         shadow_lbl = {"2": "1024px (Máx FPS)", "1": "1280px (Leve)", "off": "Original"}
         cull_lbl = {"4.5": "Agressivo (4.5 · +FPS)", "2.0": "Moderado (2.0)", "off": "Original"}
+        hdd_lbl = {
+            "auto": "Automático (HD/SSD)",
+            "on": "Forçado ON (Slabs 512K)",
+            "off": "Desligado (SSD)",
+        }
 
         def _lod_to_label(lod: str, veh: str) -> str:
             if lod == "0.25":
@@ -1318,11 +1343,12 @@ class VictoryEngineDeckApp:
             "ime_english": tk.StringVar(value="Ligado" if self.cfg.ime_english else "Desligado"),
             "mem_interval": tk.StringVar(value=f"{self.cfg.mem_clean_interval_s}s" if self.cfg.mem_clean_enabled else "Desligada"),
             "warm_jobs": tk.StringVar(value=str(self.cfg.warm_jobs)),
-            # Lighting & effects + Hydra RAGE 9 quality controls (v20)
+            # Lighting & effects + Hydra stage15 RAGE 9 quality controls (v21)
             "rage_low_shadows": tk.StringVar(value=shadow_lbl.get(self.cfg.rage_low_shadows, "1024px (Máx FPS)")),
             "rage_low_volumetric": tk.StringVar(value="128px Leve (+FPS)" if self.cfg.rage_low_volumetric else "Original"),
             "rage_lod_combo": tk.StringVar(value=_lod_to_label(self.cfg.rage_lod_scale, self.cfg.rage_vehicle_lod)),
-            "rage_small_cull": tk.StringVar(value=cull_lbl.get(self.cfg.rage_small_cull, "Agressivo (4.5 · +FPS)")),
+            "rage_small_cull": tk.StringVar(value=cull_lbl.get(self.cfg.rage_small_cull, "Moderado (2.0)")),
+            "rage_foliage_turbo": tk.StringVar(value="Turbo (+FPS · 6 patches)" if self.cfg.rage_foliage_turbo else "Original"),
             "ambient": tk.StringVar(value="Desligada" if self.cfg.ambient == "off" else self.cfg.ambient),
             "ambient_specular": tk.StringVar(value="Ligado" if self.cfg.ambient_specular else "Desligado"),
             "ambient_air": tk.StringVar(value="Sem limite" if self.cfg.ambient_air == "off" else self.cfg.ambient_air),
@@ -1330,7 +1356,8 @@ class VictoryEngineDeckApp:
             "early_depth": tk.StringVar(value="Ligado" if self.cfg.early_depth else "Desligado"),
             "water_light": tk.StringVar(value="Ligada" if self.cfg.water_light else "Desligada"),
             "bvh_builder": tk.StringVar(value="Ligado (lento)" if self.cfg.bvh_builder else "Desligado"),
-            # Engine & CPU
+            # Engine, HDD Turbo & CPU
+            "hdd_mode": tk.StringVar(value=hdd_lbl.get(self.cfg.hdd_mode, "Automático (HD/SSD)")),
             "fast_cores": tk.StringVar(value="Ligado" if self.cfg.fast_cores else "Desligado"),
             "placed_order": tk.StringVar(value="Ligado" if self.cfg.placed_order else "Desligado"),
             "send_turbo_pack": tk.StringVar(value="Ligado" if self.cfg.send_turbo_pack else "Desligado"),
@@ -1399,10 +1426,11 @@ class VictoryEngineDeckApp:
         ]
 
         tab_light = [
-            ("Sombras RAGE 9 (Hydra)", "Reduz atlas de sombra na engine (+FPS, visual limpo na v20).", "rage_low_shadows", ["1024px (Máx FPS)", "1280px (Leve)", "Original"]),
+            ("Sombras RAGE 9 (Hydra)", "Reduz atlas de sombra na engine (+FPS, visual limpo na v21).", "rage_low_shadows", ["1024px (Máx FPS)", "1280px (Leve)", "Original"]),
             ("Nuvens / Névoa RAGE 9", "Reduz malha volumétrica para 128px na engine (+FPS e -VRAM).", "rage_low_volumetric", ["128px Leve (+FPS)", "Original"]),
-            ("Escala LOD + Veículos", "Ajusta LOD de cenário e carros na engine (+15–22% FPS na v20).", "rage_lod_combo", ["Turbo (0.25 + Carros)", "Equilibrado (0.35)", "Leve (0.50)", "Original"]),
-            ("Descarte de Objetos (Cull)", "Oculta micro-objetos distantes sem afetar o cenário principal.", "rage_small_cull", ["Agressivo (4.5 · +FPS)", "Moderado (2.0)", "Original"]),
+            ("Escala LOD + Veículos", "Ajusta LOD de cenário e carros na engine (+15–22% FPS na v21).", "rage_lod_combo", ["Turbo (0.25 + Carros)", "Equilibrado (0.35)", "Leve (0.50)", "Original"]),
+            ("Descarte de Objetos (Cull)", "Moderado (2.0) preserva missões; Agressivo (4.5) dá mais FPS.", "rage_small_cull", ["Agressivo (4.5 · +FPS)", "Moderado (2.0)", "Original"]),
+            ("Vegetação / Tesselação RAGE 9", "6 patches Hydra: árvores, grama, volumetria, tesselação e sombras extras.", "rage_foliage_turbo", ["Turbo (+FPS · 6 patches)", "Original"]),
             ("Estimativa de Luz (Ambient)", "Iluminação indireta sem o ray tracing pesado do jogo.", "ambient", ["0.8", "1.0", "0.6", "0.5", "Desligada"]),
             ("Estimativa de Reflexos", "Reflexos aproximados (pode alterar cores em alguns carros).", "ambient_specular", ["Desligado", "Ligado"]),
             ("Limite da Névoa (Air)", "Controla a intensidade máxima da névoa atmosférica.", "ambient_air", ["1.5", "1.0", "2.0", "Sem limite"]),
@@ -1413,9 +1441,10 @@ class VictoryEngineDeckApp:
         ]
 
         tab_engine = [
+            ("Modo HD Mecânico (150 MB/s)", "Slabs 512 KB + C-SCAN 128 + 1 I/O + Cache SSD Híbrido (evita travar em HD).", "hdd_mode", ["Automático (HD/SSD)", "Forçado ON (Slabs 512K)", "Desligado (SSD)"]),
             ("Núcleos Rápidos (P-Cores)", "FAST_CORES=1 evita que o jogo rode nos E-cores lentos (i5/i7/i9).", "fast_cores", ["Ligado", "Desligado"]),
             ("Ordem Otimizada (Placed)", "PLACED_ORDER=1 melhora o ordenamento de recursos na GPU.", "placed_order", ["Ligado", "Desligado"]),
-            ("Pacote Turbo v20 (CPU)", "SWEEP_ASIDE + BURY_ASIDE + QUEUE_POST + LAND_ASIDE + COPY_BESIDE.", "send_turbo_pack", ["Ligado", "Desligado"]),
+            ("Pacote Turbo v21 (CPU + Stack9)", "SWEEP/BURY/QUEUE + CARD_ALL + UAV_FOLD + WAIT_SHARE + MAP_ONCE + UNIFIED_BACK.", "send_turbo_pack", ["Ligado", "Desligado"]),
             ("Relay (Velocidade)", "2 = máximo paralelismo de cópia/envio; 1 = mais conservador.", "relay_stage", ["2", "1", "0"]),
             ("Passos na Placa (Card Steps)", "2 = modo rápido na GPU; 0 = fallback se houver esticamento.", "card_steps_stage", ["2", "1", "0"]),
             ("Lote de Indiretos", "Agrupa clamps indiretos reduzindo chamadas de CPU.", "indirect_batch_stage", ["2", "1", "0"]),
@@ -1456,7 +1485,7 @@ class VictoryEngineDeckApp:
                 left.pack(side="left", fill="x", expand=True)
                 tk.Label(left, text=title, bg=C_MODAL, fg=C_TEXT, font=("Segoe UI", 9, "bold")).pack(anchor="w")
                 tk.Label(left, text=hint, bg=C_MODAL, fg=C_MUTED, font=("Segoe UI", 7)).pack(anchor="w")
-                ttk.Combobox(r, textvariable=v[vkey], values=options, state="readonly", width=26, style="Deck.TCombobox").pack(side="right", padx=(10, 0))
+                ttk.Combobox(r, textvariable=v[vkey], values=options, state="readonly", width=29, style="Deck.TCombobox").pack(side="right", padx=(10, 0))
 
             if tkey == "engine":
                 bf = tk.Frame(tf, bg="#131B2A", highlightbackground="#293A56", highlightthickness=1, padx=10, pady=5)
@@ -1549,6 +1578,7 @@ class VictoryEngineDeckApp:
             v["rage_low_volumetric"].set("128px Leve (+FPS)" if fresh.rage_low_volumetric else "Original")
             v["rage_lod_combo"].set(_lod_to_label(fresh.rage_lod_scale, fresh.rage_vehicle_lod))
             v["rage_small_cull"].set(cull_lbl[fresh.rage_small_cull])
+            v["rage_foliage_turbo"].set("Turbo (+FPS · 6 patches)" if fresh.rage_foliage_turbo else "Original")
             v["ambient"].set(fresh.ambient)
             v["ambient_specular"].set("Desligado")
             v["ambient_air"].set(fresh.ambient_air)
@@ -1556,6 +1586,7 @@ class VictoryEngineDeckApp:
             v["early_depth"].set("Ligado")
             v["water_light"].set("Desligada")
             v["bvh_builder"].set("Desligado")
+            v["hdd_mode"].set(hdd_lbl[fresh.hdd_mode])
             v["fast_cores"].set("Ligado")
             v["placed_order"].set("Ligado")
             v["send_turbo_pack"].set("Ligado")
@@ -1599,6 +1630,7 @@ class VictoryEngineDeckApp:
             port_rev = {val: k for k, val in port_lbl.items()}
             shadow_rev = {val: k for k, val in shadow_lbl.items()}
             cull_rev = {val: k for k, val in cull_lbl.items()}
+            hdd_rev = {val: k for k, val in hdd_lbl.items()}
 
             self.cfg.dlss_mode = v["dlss_mode"].get()
             self.cfg.dlss_preset = v["dlss_preset"].get()
@@ -1643,7 +1675,8 @@ class VictoryEngineDeckApp:
             else:
                 self.cfg.rage_lod_scale = "off"
                 self.cfg.rage_vehicle_lod = "off"
-            self.cfg.rage_small_cull = cull_rev.get(v["rage_small_cull"].get(), "4.5")
+            self.cfg.rage_small_cull = cull_rev.get(v["rage_small_cull"].get(), "2.0")
+            self.cfg.rage_foliage_turbo = v["rage_foliage_turbo"].get().startswith("Turbo")
 
             amb_val = v["ambient"].get()
             self.cfg.ambient = "off" if amb_val == "Desligada" else amb_val
@@ -1655,6 +1688,7 @@ class VictoryEngineDeckApp:
             self.cfg.water_light = v["water_light"].get() == "Ligada"
             self.cfg.bvh_builder = v["bvh_builder"].get().startswith("Ligado")
 
+            self.cfg.hdd_mode = hdd_rev.get(v["hdd_mode"].get(), "auto")
             self.cfg.fast_cores = v["fast_cores"].get() == "Ligado"
             self.cfg.placed_order = v["placed_order"].get() == "Ligado"
             self.cfg.send_turbo_pack = v["send_turbo_pack"].get() == "Ligado"
@@ -1946,7 +1980,7 @@ class VictoryEngineDeckApp:
         tk.Label(outer, text="BAIXAR E VERIFICAR DEPENDÊNCIAS", bg=C_MODAL, fg=hex_acc, font=("Segoe UI", 12, "bold")).pack(anchor="w")
         tk.Label(
             outer,
-            text="Baixa os runtimes oficiais (v19 / RX 580) e SDKs (Direct3D 12, NVIDIA DLSS, AMD FidelityFX) em 1 clique.",
+            text="Baixa os runtimes oficiais (v21 / RX 580) e SDKs (Direct3D 12, NVIDIA DLSS, AMD FidelityFX) em 1 clique.",
             bg=C_MODAL,
             fg=C_MUTED,
             font=("Segoe UI", 8),

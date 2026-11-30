@@ -21,7 +21,16 @@ APP_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_APPDATA = Path(os.environ.get("LOCALAPPDATA", str(APP_ROOT)))
 DECK_USER_HOME = LOCAL_APPDATA / "VictoryEngineDeck"
 _LEGACY_LAB = Path(r"D:\VIctory-RTX3060-Lab\cold-project-vi-v0.3.11")
-LAB_DIR = APP_ROOT if ((APP_ROOT / "bin-v20-pgo").exists() or (APP_ROOT / "bin-v19-pgo").exists() or not _LEGACY_LAB.exists()) else _LEGACY_LAB
+LAB_DIR = (
+    APP_ROOT
+    if (
+        (APP_ROOT / "bin-v21-pgo").exists()
+        or (APP_ROOT / "bin-v20-pgo").exists()
+        or (APP_ROOT / "bin-v19-pgo").exists()
+        or not _LEGACY_LAB.exists()
+    )
+    else _LEGACY_LAB
+)
 
 
 def _first_existing(*candidates: Path, fallback: Path) -> Path:
@@ -63,11 +72,13 @@ DEFAULT_GAME_DIR = _first_existing(
     fallback=Path(r"C:\Games\GTA6"),
 )
 DEFAULT_NVIDIA_EXE = _first_existing(
+    APP_ROOT / "bin-v21-pgo" / "victory.exe",
+    LAB_DIR / "bin-v21-pgo" / "victory.exe",
     APP_ROOT / "bin-v20-pgo" / "victory.exe",
     LAB_DIR / "bin-v20-pgo" / "victory.exe",
     APP_ROOT / "bin-v19-pgo" / "victory.exe",
     LAB_DIR / "bin-v19-pgo" / "victory.exe",
-    fallback=APP_ROOT / "bin-v20-pgo" / "victory.exe",
+    fallback=APP_ROOT / "bin-v21-pgo" / "victory.exe",
 )
 DEFAULT_RX580_EXE = _first_existing(
     APP_ROOT / "bin-amd-rx580" / "victory-rx580.exe",
@@ -91,11 +102,13 @@ DEFAULT_DATA_DIR = _first_existing(
     fallback=DECK_USER_HOME / "perfil",
 )
 DEFAULT_CACHE_DIR = _first_existing(
+    APP_ROOT / "teste-manual" / "cache-v21-wave32",
+    LAB_DIR / "teste-manual" / "cache-v21-wave32",
     APP_ROOT / "teste-manual" / "cache-v20-wave32",
     LAB_DIR / "teste-manual" / "cache-v20-wave32",
     APP_ROOT / "teste-manual" / "cache-v19",
     LAB_DIR / "teste-manual" / "cache-v19",
-    fallback=DECK_USER_HOME / "cache-v20-wave32",
+    fallback=DECK_USER_HOME / "cache-v21-wave32",
 )
 DEFAULT_AMD_CACHE_DIR = _first_existing(
     APP_ROOT / "teste-manual" / "cache-amd-rdna",
@@ -175,9 +188,9 @@ RX580_DEFAULT_SKIP_GROUPS: Tuple[str, ...] = ("bvhskin", "sptrace", "sprays", "s
 ENGINE_META: Dict[str, Dict[str, object]] = {
     "nvidia": {
         "name": "NVIDIA RTX",
-        "short": "v20 PGO · DLSS 4 K",
-        "header": "NVIDIA RTX — v20 PGO TURBO",
-        "tech": "WAVE32 DXIL · HYDRA RAGE 9 · DLSS 4 K",
+        "short": "v21 PGO · DLSS 4 K",
+        "header": "NVIDIA RTX — v21 PGO TURBO",
+        "tech": "WAVE32 DXIL · 11 PATCHES HYDRA · MODO HD TURBO",
         "accent": (16, 217, 142),
         "accent2": (56, 189, 248),
         "hex": "#10D98E",
@@ -208,7 +221,7 @@ ENGINE_META: Dict[str, Dict[str, object]] = {
 ENGINE_PRESETS: Dict[str, Dict[str, Dict[str, object]]] = {
     "nvidia": {
         "nitido": {
-            "label": "v20 NÍTIDO",
+            "label": "v21 NÍTIDO",
             "subtitle": "1080p · Perf K · Hydra Seguro",
             "dlss_mode": "performance",
             "dlss_preset": "k",
@@ -220,9 +233,10 @@ ENGINE_PRESETS: Dict[str, Dict[str, Dict[str, object]]] = {
             "rage_lod_scale": "0.25",
             "rage_small_cull": "2.0",
             "rage_vehicle_lod": "2.0",
+            "rage_foliage_turbo": True,
         },
         "maxfps": {
-            "label": "v20 20 FPS TURBO",
+            "label": "v21 20 FPS TURBO",
             "subtitle": "1080p · Ultra K · Máximo FPS",
             "dlss_mode": "ultraperformance",
             "dlss_preset": "k",
@@ -234,9 +248,10 @@ ENGINE_PRESETS: Dict[str, Dict[str, Dict[str, object]]] = {
             "rage_lod_scale": "0.25",
             "rage_small_cull": "4.5",
             "rage_vehicle_lod": "2.0",
+            "rage_foliage_turbo": True,
         },
         "qualidade": {
-            "label": "v20 ORIGINAL",
+            "label": "v21 ORIGINAL",
             "subtitle": "1080p · Bal K · RAGE 9 Stock",
             "dlss_mode": "balanced",
             "dlss_preset": "k",
@@ -248,6 +263,7 @@ ENGINE_PRESETS: Dict[str, Dict[str, Dict[str, object]]] = {
             "rage_lod_scale": "off",
             "rage_small_cull": "off",
             "rage_vehicle_lod": "off",
+            "rage_foliage_turbo": False,
         },
     },
     "amd_rdna": {
@@ -328,6 +344,7 @@ _CONFIG_ENUMS: Dict[str, Tuple[str, ...]] = {
     "card_steps_stage": ("2", "1", "0"),
     "indirect_batch_stage": ("2", "1", "0"),
     "port_constants_mode": ("auto", "on", "off"),
+    "hdd_mode": ("auto", "on", "off"),
     "rx580_fsr": ("ultra-performance", "performance", "off"),
     "rx580_output": ("1280x720", "1600x900", "1920x1080"),
 }
@@ -403,7 +420,9 @@ class LauncherConfig:
     rage_lod_scale: str = "0.25"  # "0.25" | "0.35" | "0.5" | "off"
     rage_small_cull: str = "2.0"  # "2.0" (safe for mission props!) | "4.5" (max FPS) | "off"
     rage_vehicle_lod: str = "2.0"  # "2.0" | "1.0" | "off"
-    # Engine submission & CPU tuning options (from AconteseNvidia v0.2.4 + v20 community PRs)
+    rage_foliage_turbo: bool = True  # Hydra stage15: volumetric_quality=0, tree_quality=0, tree_tess=0, grass_shadows=0, shadow_extras=0, tess_low=1
+    # Engine submission, HDD Turbo & CPU tuning options (v21 + stack9 + community PRs)
+    hdd_mode: str = "auto"  # "auto" (Win32 seek-penalty detect) | "on" (force Modo HD Turbo) | "off" (force SSD)
     fast_cores: bool = True
     placed_order: bool = True
     send_turbo_pack: bool = True  # LAND_ASIDE + PRELUDE_AHEAD + LIST_CLOSED_POOL + COPY_BESIDE + FAULT_UNLOCKED + v20 SWEEP/BURY/QUEUE
@@ -600,14 +619,16 @@ class LauncherConfig:
                     cfg.game_dir = str(game_parent)
                 setattr(cfg, attr, fallback_exe)
                 repaired = True
-        # Auto-upgrade saved v19 path to v20 PGO when bin-v20-pgo is staged locally
-        if DEFAULT_NVIDIA_EXE.parent.name == "bin-v20-pgo" and DEFAULT_NVIDIA_EXE.exists():
+        # Auto-upgrade saved v19/v20 paths to the newest PGO staged locally (v21 > v20 > v19)
+        if DEFAULT_NVIDIA_EXE.parent.name in ("bin-v21-pgo", "bin-v20-pgo") and DEFAULT_NVIDIA_EXE.exists():
+            older_bins = {"bin-v19-pgo", "bin-v20-pgo"} - {DEFAULT_NVIDIA_EXE.parent.name}
             for attr in ("victory_exe", "amd_rdna_exe"):
                 p_cur = Path(str(getattr(cfg, attr, "")))
-                if p_cur.parent.name == "bin-v19-pgo" and p_cur.name.lower() == "victory.exe":
+                if p_cur.parent.name in older_bins and p_cur.name.lower() == "victory.exe":
                     setattr(cfg, attr, str(DEFAULT_NVIDIA_EXE))
                     repaired = True
-            if Path(cfg.cache_dir).name == "cache-v19" and DEFAULT_CACHE_DIR.name == "cache-v20-wave32" and DEFAULT_CACHE_DIR.exists():
+            older_caches = {"cache-v19", "cache-v20-wave32"} - {DEFAULT_CACHE_DIR.name}
+            if Path(cfg.cache_dir).name in older_caches and DEFAULT_CACHE_DIR.exists():
                 cfg.cache_dir = str(DEFAULT_CACHE_DIR)
                 repaired = True
         if repaired:
@@ -655,6 +676,191 @@ def build_rx580_skip_file(cfg: LauncherConfig) -> Optional[Path]:
     return out
 
 
+_DRIVE_HDD_CACHE: Dict[str, Optional[bool]] = {}
+
+
+class _STORAGE_PROPERTY_QUERY(ctypes.Structure):
+    _fields_ = [
+        ("PropertyId", wt.DWORD),
+        ("QueryType", wt.DWORD),
+        ("AdditionalParameters", ctypes.c_ubyte * 1),
+    ]
+
+
+class _DEVICE_SEEK_PENALTY_DESCRIPTOR(ctypes.Structure):
+    _fields_ = [
+        ("Version", wt.DWORD),
+        ("Size", wt.DWORD),
+        ("IncursSeekPenalty", ctypes.c_ubyte),
+    ]
+
+
+def _extract_drive_letter(path: str | Path) -> Optional[str]:
+    s = str(path).strip()
+    if s.startswith("\\\\?\\"):
+        s = s[4:]
+    if len(s) >= 2 and s[1] == ":" and s[0].isalpha():
+        return s[0].upper()
+    return None
+
+
+def detect_drive_is_hdd(path: str | Path) -> Optional[bool]:
+    """Zero-admin Win32 query (`IOCTL_STORAGE_QUERY_PROPERTY` / `StorageDeviceSeekPenaltyProperty`)
+    returning `True` for a mechanical spinning HDD, `False` for SSD/NVMe, or `None` if unknown."""
+    letter = _extract_drive_letter(path)
+    if not letter:
+        return None
+    if letter in _DRIVE_HDD_CACHE:
+        return _DRIVE_HDD_CACHE[letter]
+    result: Optional[bool] = None
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.CreateFileW.restype = wt.HANDLE
+        # FILE_SHARE_READ|FILE_SHARE_WRITE (3), OPEN_EXISTING (3), dwDesiredAccess=0 (zero-admin metadata!)
+        handle = k32.CreateFileW(f"\\\\.\\{letter}:", 0, 3, None, 3, 0, None)
+        invalid = ctypes.c_void_p(-1).value
+        if handle and handle != invalid:
+            try:
+                query = _STORAGE_PROPERTY_QUERY(PropertyId=7, QueryType=0)  # StorageDeviceSeekPenaltyProperty
+                out = _DEVICE_SEEK_PENALTY_DESCRIPTOR()
+                returned = wt.DWORD(0)
+                ok = k32.DeviceIoControl(
+                    handle,
+                    0x002D1400,  # IOCTL_STORAGE_QUERY_PROPERTY
+                    ctypes.byref(query),
+                    ctypes.sizeof(query),
+                    ctypes.byref(out),
+                    ctypes.sizeof(out),
+                    ctypes.byref(returned),
+                    None,
+                )
+                if ok and returned.value >= ctypes.sizeof(_DEVICE_SEEK_PENALTY_DESCRIPTOR):
+                    result = bool(out.IncursSeekPenalty != 0)
+            finally:
+                k32.CloseHandle(handle)
+    except Exception:
+        result = None
+    _DRIVE_HDD_CACHE[letter] = result
+    return result
+
+
+def find_best_ssd_cache_root(min_free_gib: float = 25.0) -> Optional[Path]:
+    """Scans fixed local drives for an SSD/NVMe with `>= min_free_gib` free to host Hybrid SSD+HDD streaming cache."""
+    try:
+        k32 = ctypes.windll.kernel32
+        mask = int(k32.GetLogicalDrives())
+    except Exception:
+        return None
+    candidates: List[Tuple[int, float, str]] = []
+    for idx in range(26):
+        if not (mask & (1 << idx)):
+            continue
+        letter = chr(ord("A") + idx)
+        root = f"{letter}:\\"
+        try:
+            # DRIVE_FIXED == 3
+            if int(k32.GetDriveTypeW(root)) != 3:
+                continue
+        except Exception:
+            continue
+        if detect_drive_is_hdd(root) is not False:
+            continue
+        try:
+            free_gib = shutil.disk_usage(root).free / (1024 ** 3)
+        except OSError:
+            continue
+        if free_gib >= min_free_gib:
+            # Prefer C:\ (typical Windows boot SSD) first, then highest free space
+            prio = 0 if letter == "C" else 1
+            candidates.append((prio, -free_gib, letter))
+    if not candidates:
+        return None
+    candidates.sort()
+    best_letter = candidates[0][2]
+    return Path(f"{best_letter}:\\VIctoryStreamCache")
+
+
+def resolve_storage_plan(
+    cfg: LauncherConfig,
+    game_is_hdd_override: Optional[bool] = None,
+    cache_is_hdd_override: Optional[bool] = None,
+    ssd_fallback_override: Optional[Path] = None,
+) -> Dict[str, object]:
+    """Resolves whether Modo HD Turbo is active and picks a safe Hybrid SSD+HDD or RAM-only streaming plan.
+    Never lets DiskCache write back onto a mechanical HDD (which causes read+write head thrashing!)."""
+    game_letter = _extract_drive_letter(cfg.game_dir) or "?"
+    game_is_hdd = detect_drive_is_hdd(cfg.game_dir) if game_is_hdd_override is None else game_is_hdd_override
+
+    if cfg.hdd_mode == "on":
+        hdd_turbo_active = True
+    elif cfg.hdd_mode == "off":
+        hdd_turbo_active = False
+    else:
+        hdd_turbo_active = bool(game_is_hdd is True)
+
+    cur_cache = Path(cfg.stream_cache_dir) if cfg.stream_cache_dir else None
+    cur_cache_is_hdd = (
+        detect_drive_is_hdd(cur_cache)
+        if (cache_is_hdd_override is None and cur_cache is not None)
+        else cache_is_hdd_override
+    )
+
+    eff_cache_dir = cfg.stream_cache_dir
+    eff_cache_mb = "20480"
+    hybrid_ssd = False
+
+    if hdd_turbo_active:
+        if cur_cache is not None and cur_cache_is_hdd is False:
+            eff_cache_dir = str(cur_cache)
+            eff_cache_mb = "20480"
+            hybrid_ssd = True
+        else:
+            best_ssd = ssd_fallback_override if ssd_fallback_override is not None else find_best_ssd_cache_root(25.0)
+            if best_ssd is not None:
+                eff_cache_dir = str(best_ssd)
+                eff_cache_mb = "20480"
+                hybrid_ssd = True
+            else:
+                # Pure-HDD machine (no SSD with 25 GB free): disable writeback DiskCache to prevent head thrashing!
+                eff_cache_dir = ""
+                eff_cache_mb = "0"
+                hybrid_ssd = False
+    elif cur_cache is not None and cur_cache_is_hdd is True:
+        # Even if user forced hdd_mode=off, protect against writing 20 GB DiskCache onto a mechanical HDD
+        eff_cache_dir = ""
+        eff_cache_mb = "0"
+
+    if hdd_turbo_active and hybrid_ssd:
+        cache_drv = _extract_drive_letter(eff_cache_dir) or "SSD"
+        short_badge = f"HD ({game_letter}:) · Turbo + SSD {cache_drv}:"
+        label = f"HD Mecânico ({game_letter}:) · Modo HD Turbo + Cache Híbrido SSD ({cache_drv}:)"
+        is_warning = True
+    elif hdd_turbo_active:
+        short_badge = f"HD ({game_letter}:) · Turbo (RAM 512K)"
+        label = f"HD Mecânico ({game_letter}:) · Modo HD Turbo (Slabs 512 KB, 0 escrita)"
+        is_warning = True
+    elif game_is_hdd is False:
+        short_badge = f"Disco ({game_letter}:): SSD / NVMe OK"
+        label = f"SSD / NVMe ({game_letter}:) · Leitura Paralela Rápida"
+        is_warning = False
+    else:
+        short_badge = f"Disco ({game_letter}:): Automático"
+        label = f"Armazenamento ({game_letter}:) · Detecção Automática"
+        is_warning = False
+
+    return {
+        "game_drive": game_letter,
+        "game_is_hdd": game_is_hdd,
+        "hdd_turbo_active": hdd_turbo_active,
+        "hybrid_ssd_cache": hybrid_ssd,
+        "effective_stream_cache_dir": eff_cache_dir,
+        "effective_stream_cache_mb": eff_cache_mb,
+        "short_badge": short_badge,
+        "label": label,
+        "is_warning": is_warning,
+    }
+
+
 def build_victory_env(
     cfg: LauncherConfig,
     base_env: Optional[Dict[str, str]] = None,
@@ -662,6 +868,7 @@ def build_victory_env(
     detected_gpu_name: str = "",
     detected_cpu_threads: int = 0,
     detected_ram_gib: float = 0.0,
+    storage_plan: Optional[Dict[str, object]] = None,
 ) -> Dict[str, str]:
     """Builds the exact verified environment for NVIDIA RTX, AMD RDNA2+, or AMD RX 580 (No Mesh Shaders).
     Adapts threads, memory pools, and discrete GPU adapter selection across 6GB RTX 2060, 12GB RTX 3060,
@@ -679,6 +886,12 @@ def build_victory_env(
     )
     if is_discrete_gpu:
         env["VICTORY_ADAPTER"] = detected_gpu_name
+
+    # Resolve mechanical HDD vs SSD/NVMe storage plan (Modo HD Turbo + Hybrid SSD+HDD guard)
+    plan = storage_plan if storage_plan is not None else resolve_storage_plan(cfg)
+    hdd_active = bool(plan.get("hdd_turbo_active", False))
+    eff_stream_dir = str(plan.get("effective_stream_cache_dir", ""))
+    eff_stream_mb = str(plan.get("effective_stream_cache_mb", "0"))
 
     if cfg.engine == "amd_rx580":
         # Match exact runtime flavor: simo-rx580 v0.2.0 (OldWolf-rx580-simo.zip -> rx580/run_rx580.ps1)
@@ -772,6 +985,14 @@ def build_victory_env(
             env["VICTORY_IME_ENGLISH"] = "1"
         if cfg.rx580_audio_off:
             env["VICTORY_AUDIO"] = "off"
+        if hdd_active:
+            env["VICTORY_DSTORAGE_HDD"] = "1"
+            env["VICTORY_DSTORAGE_IO_CONCURRENCY"] = "1"
+            env["VICTORY_DSTORAGE_ELEVATOR"] = "1"
+            env["VICTORY_DSTORAGE_ELEVATOR_WINDOW"] = "128"
+            env["VICTORY_DSTORAGE_SLAB_KB"] = "512"
+            env["VICTORY_DSTORAGE_CACHE_DIR"] = eff_stream_dir
+            env["VICTORY_DSTORAGE_CACHE_MB"] = eff_stream_mb
         skip_file = build_rx580_skip_file(cfg)
         if skip_file is not None:
             env["VICTORY_SKIP_FILE"] = str(skip_file)
@@ -782,7 +1003,7 @@ def build_victory_env(
                 env["VICTORY_FSR"] = cfg.rx580_fsr
         return env
 
-    # Shared v20-PGO / VIctory-NVIDIA / AconteseNvidia base for NVIDIA RTX and AMD RDNA2+ (RX 6000 / 7000 / 9000)
+    # Shared v21-PGO / VIctory-NVIDIA v2026.11.30.01 base for NVIDIA RTX and AMD RDNA2+ (RX 6000 / 7000 / 9000)
     skip_posix = str(DEFAULT_SKIP_FILE).replace("\\", "/")
     is_amd = cfg.engine == "amd_rdna"
     sl_dir = resolve_streamline_dir(cfg)
@@ -806,8 +1027,6 @@ def build_victory_env(
     tex_max = "512" if vram_tier == "6gb" else ("2048" if high_vram_pc else "1024")
     thin_threads = "8" if high_end_cpu else "4"
     wide_threads = "6" if high_end_cpu else "4"
-    under_threads = "6" if high_end_cpu else "4"
-    land_threads = "4" if high_end_cpu else "2"
 
     dlss_active = (not is_amd) and (cfg.dlss_mode != "off") and has_sl
     dlss_fg_on = (cfg.framegen == "dlss") and dlss_active
@@ -820,24 +1039,32 @@ def build_victory_env(
     else:
         port_const = "1" if is_amd else "0"
 
+    tex_room: Optional[str] = None
     if cfg.texture_room_pct in ("70", "80", "86", "90", "92"):
         tex_room = cfg.texture_room_pct
     elif dlss_fg_on and int(cfg.framegen_mult) >= 3 and not high_vram_pc:
         # Reserve extra VRAM headroom on 12 GB GPUs (e.g. RTX 5070) running DLSS MFG 3x-6x!
         tex_room = "76"
-    else:
-        tex_room = "80" if (dlss_fg_on or fsr_fg_on) else "86"
+    elif dlss_fg_on or fsr_fg_on:
+        tex_room = "80"
+    elif vram_tier in ("6gb", "8gb"):
+        tex_room = "86"
+    # On 12 GB+ GPUs with FrameGen OFF, leaving VICTORY_TEXTURE_ROOM_PERCENT unset (~93%) avoids 30 MB/frame eviction churn!
+
+    slab_budget_mb = "768" if high_ram else ("384" if ram_gib >= 20.0 else "256")
+    hdd_env_val = "1" if hdd_active else ("0" if cfg.hdd_mode == "off" else "auto")
 
     env.update(
         {
             "VICTORY_GAME_DIR": cfg.game_dir,
             "VICTORY_DATA_DIR": cfg.data_dir,
             "VICTORY_CACHE_DIR": cfg.active_cache_dir(),
-            "VICTORY_DSTORAGE_CACHE_DIR": cfg.stream_cache_dir,
-            "VICTORY_DSTORAGE_CACHE_MB": "20480",
+            "VICTORY_DSTORAGE_HDD": hdd_env_val,
+            "VICTORY_DSTORAGE_CACHE_DIR": eff_stream_dir,
+            "VICTORY_DSTORAGE_CACHE_MB": eff_stream_mb,
             "VICTORY_DSTORAGE_RAM_CACHE_MB": "256" if high_ram else "128",
             "VICTORY_DSTORAGE_CACHE_VERIFY": "0",
-            "VICTORY_DSTORAGE_IO_CONCURRENCY": "4",
+            "VICTORY_DSTORAGE_IO_CONCURRENCY": "1" if hdd_active else "4",
             "VICTORY_DSTORAGE_ELEVATOR": "1",
             "VICTORY_DLSS": "1" if dlss_active else "0",
             "VICTORY_DLSS_MODE": "performance" if cfg.dlss_mode == "off" else cfg.dlss_mode,
@@ -856,8 +1083,10 @@ def build_victory_env(
             "VICTORY_NAN_SCRUB": "1",
             "VICTORY_EARLY_DEPTH": "1" if cfg.early_depth else "0",
             "VICTORY_SAMPLED_MARKS": "1",
+            # CardCpu::Lazy avoids both RAM commit spikes AND multi-GB temp disk writes (essential on HDDs!)
             "VICTORY_CARD_CPU_LAZY": "1",
             "VICTORY_CARD_CPU_HEAP": "1",
+            "VICTORY_CARD_CPU_FILE": "0",
             "VICTORY_WS_TRIM_MB": "0" if high_ram else (str(cfg.mem_clean_threshold_mb) if cfg.mem_clean_enabled else "0"),
             "VICTORY_WS_TRIM_COOLDOWN_S": cooldown,
             "VICTORY_COMMIT_FLOOR_MB": "1024",
@@ -869,7 +1098,6 @@ def build_victory_env(
             "VICTORY_SEND_BAR": "0",
             "VICTORY_WINDOW_GROW": "0",
             "VICTORY_TEXTURE_MAX": tex_max,
-            "VICTORY_TEXTURE_ROOM_PERCENT": tex_room,
             # Restore 737,855 title descriptor slots on NVIDIA's 1M heap cap — fixes RTX 40/50 0x887A0006 hang (#3016/#3686)
             "VICTORY_DYNAMIC_SLOTS": "262144",
             "VICTORY_KEEP_FREED": "1" if high_ram else "0",
@@ -877,6 +1105,20 @@ def build_victory_env(
             "VICTORY_PROCESS_MEMORY": "0",
             "VICTORY_ALLOCATOR_TRIM": "1",
             "VICTORY_BUDGET_PACK": "1",
+            # v2026.11.30.01 stack9 + PR #3838 + PR #3850 verified winners (preparing -18%, copying_back -23%, wait_flights -98%)
+            "VICTORY_CARD_ALL": "1",
+            "VICTORY_UAV_FOLD": "1",
+            "VICTORY_WAIT_SHARE": "1",
+            "VICTORY_QUIET_WAITS": "1",
+            "VICTORY_COMPILE_MEMORY": "0",
+            "VICTORY_TABLE_SAME": "1",
+            "VICTORY_MAP_ONCE": "1",
+            "VICTORY_UNIFIED_BACK": "wc,coherent,cpu-only,unknown",
+            "VICTORY_WC_PIECES": "2",
+            "VICTORY_WC_NO_BACK": "1" if cfg.wc_no_back else "0",
+            "VICTORY_WC_NO_BACK_PC": "1" if cfg.wc_no_back else "0",
+            "VICTORY_WC_NO_BACK_MIN_BYTES": "1024",
+            "VICTORY_WC_NO_BACK_MIN_KB": "1024",
             "VICTORY_PIPELINE_BOOK": "1",
             "VICTORY_PORT_CONSTANTS": port_const,
             "VICTORY_NEW_BATCH": "0",
@@ -884,8 +1126,6 @@ def build_victory_env(
             "VICTORY_FRONT_SIFT": "1",
             "VICTORY_THIN": "1",
             "VICTORY_THIN_THREADS": thin_threads,
-            "VICTORY_UNDER_THREADS": under_threads,
-            "VICTORY_LAND_THREADS": land_threads,
             "VICTORY_ASK_EARLY": "2",
             "VICTORY_RECHECK_SOON": "0",
             "VICTORY_INDIRECT_MERGE": "1",
@@ -903,22 +1143,18 @@ def build_victory_env(
             "VICTORY_UPLOAD_AHEAD": "1",
             "VICTORY_SHOW_AFTER": "1",
             "VICTORY_MAP_THREADS": "1",
-            "VICTORY_TEXSPK_PASS_MS": "8",
             "VICTORY_PASSES_HOT": "1",
-            # AconteseNvidia v0.2.4 performance controls (P-cores, placed order, unlocked fault, side copies)
             "VICTORY_FAST_CORES": "1" if cfg.fast_cores else "0",
             "VICTORY_PLACED_ORDER": "1" if cfg.placed_order else "0",
             "VICTORY_D3D12_BACKGROUND": "1" if cfg.d3d12_background else "0",
             "VICTORY_HELPER_PRIORITY": "1" if high_end_cpu else "0",
-            "VICTORY_WC_NO_BACK": "1" if cfg.wc_no_back else "0",
-            "VICTORY_WC_NO_BACK_MIN_KB": "1024",
             "VICTORY_TEXTURE_POOL": "1",
             "VICTORY_RIPE_BLOCKS": "0",
             "VICTORY_TEXTURE_NO_WAIT": "1",
-            "VICTORY_TEXTURE_CATCHUP": "1" if high_end_pc else "0",
+            "VICTORY_TEXTURE_CATCHUP": "0" if hdd_active else ("1" if high_end_pc else "0"),
             "VICTORY_TEXTURE_STAGE_MS": "24",
             "VICTORY_LEVELS_ON_DEMAND": "0",
-            "VICTORY_PRELUDE_UPLOADS": "1" if high_end_pc else "0",
+            "VICTORY_PRELUDE_UPLOADS": "0" if hdd_active else ("1" if high_end_pc else "0"),
             "VICTORY_SHOW_NEW_LATER": "1",
             "VICTORY_POOL_SMALL": "0",
             "VICTORY_TABLED_REREAD": "1",
@@ -945,6 +1181,18 @@ def build_victory_env(
             "VICTORY_PICKED_WRITES": "1",
         }
     )
+    if high_end_cpu:
+        env["VICTORY_UNDER_THREADS"] = "6"
+        env["VICTORY_LAND_THREADS"] = "4"
+    if tex_room is not None:
+        env["VICTORY_TEXTURE_ROOM_PERCENT"] = tex_room
+    if vram_tier in ("6gb", "8gb"):
+        env["VICTORY_TEXTURE_SOFT_MB"] = "3000"
+    if hdd_active:
+        env["VICTORY_DSTORAGE_ELEVATOR_WINDOW"] = "128"
+        env["VICTORY_DSTORAGE_STAGING_MB"] = "256"
+        env["VICTORY_DSTORAGE_SLAB_KB"] = "512"
+        env["VICTORY_DSTORAGE_SLAB_BUDGET_MB"] = slab_budget_mb
 
     if cfg.send_turbo_pack:
         env.update(
@@ -955,7 +1203,7 @@ def build_victory_env(
                 "VICTORY_FAULT_UNLOCKED": "1",
                 "VICTORY_COPY_BESIDE": "1",
                 "VICTORY_STORE_BESIDE": "1",
-                # v20 CPU hotpath & stutter-elimination PRs (#3476, #3500)
+                # v20/v21 CPU hotpath & stutter-elimination PRs (#3476, #3500)
                 "VICTORY_SWEEP_ASIDE": "1",
                 "VICTORY_QUEUE_POST": "1",
                 "VICTORY_BURY_ASIDE": "1",
@@ -964,7 +1212,7 @@ def build_victory_env(
             }
         )
     env["VICTORY_RO_BAR"] = "1" if cfg.ro_bar_rebar else "0"
-    # VIctory-Hydra RAGE 9 verified byte-checked in-memory engine quality controls (v20)
+    # VIctory-Hydra stage15: 11 verified byte-checked in-memory RAGE 9 engine quality controls (v21)
     if cfg.rage_low_shadows in ("1", "2"):
         env["VICTORY_LOW_SHADOWS"] = cfg.rage_low_shadows
     if cfg.rage_low_volumetric:
@@ -975,6 +1223,13 @@ def build_victory_env(
         env["VICTORY_SMALL_CULL"] = cfg.rage_small_cull
     if cfg.rage_vehicle_lod != "off":
         env["VICTORY_VEHICLE_LOD_BIAS"] = cfg.rage_vehicle_lod
+    if cfg.rage_foliage_turbo:
+        env["VICTORY_VOLUMETRIC_QUALITY"] = "0"
+        env["VICTORY_TREE_QUALITY"] = "0"
+        env["VICTORY_TREE_TESS"] = "0"
+        env["VICTORY_GRASS_SHADOWS"] = "0"
+        env["VICTORY_SHADOW_EXTRAS"] = "0"
+        env["VICTORY_TESS_LOW"] = "1"
     if cfg.soft_views:
         env["VICTORY_SOFT_VIEWS"] = "copies"
     if cfg.fullscreen:
@@ -1123,10 +1378,13 @@ def ensure_seeded_dirs(cfg: LauncherConfig) -> List[str]:
     cache_dir = Path(cfg.active_cache_dir())
     cache_dir.mkdir(parents=True, exist_ok=True)
     if cfg.engine == "nvidia":
-        host_pipes = cache_dir / "pipelines" / "host-pipelines.bin"
-        if not host_pipes.exists() and DEFAULT_CACHE_SRC.exists():
+        pipes_dir = cache_dir / "pipelines"
+        has_host_pipes = (pipes_dir / "host-pipelines.bin").exists() or any(
+            (pipes_dir / "adapters").glob("*/host-pipelines.bin")
+        )
+        if not has_host_pipes and DEFAULT_CACHE_SRC.exists():
             shutil.copytree(DEFAULT_CACHE_SRC, cache_dir, dirs_exist_ok=True)
-            notes.append("Cache NVIDIA pré-aquecido (159 MiB) restaurado.")
+            notes.append("Cache NVIDIA pré-aquecido restaurado.")
 
     # Only seed settings.xml on first run so in-game user tweaks are NEVER overwritten!
     settings_dst = data_dir / "7952987A" / "storage" / "settings" / "settings.xml"
@@ -1189,6 +1447,15 @@ def inspect_cache_status(cache_dir: str, stream_cache_dir: str = "") -> CacheSta
         fp = pipes / fname
         if fp.exists():
             setattr(st, attr, fp.stat().st_size / (1024 * 1024))
+    # VIctory-NVIDIA v2026.11.30.01+ stores adapter-keyed pipeline libraries under pipelines/adapters/<id>/host-pipelines.bin
+    adapters_dir = pipes / "adapters"
+    if adapters_dir.exists():
+        try:
+            for ap in adapters_dir.glob("*/host-pipelines.bin"):
+                if ap.is_file():
+                    st.host_pipelines_mib = max(st.host_pipelines_mib, ap.stat().st_size / (1024 * 1024))
+        except OSError:
+            pass
     for sub in ("shaders", "translated"):
         sd = base / sub
         if sd.exists():
