@@ -28,6 +28,15 @@ VERSION_FILE = LAUNCHER_DIR / "version.json"
 STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "VictoryEngineDeck"
 INSTALL_STATE_FILE = STATE_DIR / "install-state.json"
 
+
+def _release_version() -> str:
+    """Reads the displayed version from `version.json` (single source of truth)."""
+    try:
+        raw = json.loads(VERSION_FILE.read_text(encoding="utf-8"))
+        return str(raw.get("version", "2.3.1"))
+    except (OSError, ValueError):
+        return "2.3.1"
+
 # Files/folders preserved untouched across updates
 PRESERVE_NAMES = {
     "launcher-v2-config.json",
@@ -41,7 +50,7 @@ PRESERVE_NAMES = {
 
 @dataclass
 class LocalVersion:
-    version: str = "2.2.0"
+    version: str = field(default_factory=_release_version)
     repo: str = DEFAULT_REPO
     branch: str = DEFAULT_BRANCH
     # Runtime-only: resolved from `git rev-parse HEAD` or the install state file.
@@ -131,7 +140,7 @@ class LocalVersion:
 class UpdateCheckResult:
     ok: bool
     update_available: bool = False
-    local_version: str = "2.2.0"
+    local_version: str = field(default_factory=_release_version)
     local_commit: str = ""
     remote_commit: str = ""
     remote_message: str = ""

@@ -1,6 +1,6 @@
 # VIctory Engine Deck · Multi-GPU (NVIDIA RTX v20 PGO, AMD RDNA2+ e AMD RX 580)
 
-> **Novo em v2.3 (`v20 PGO TURBO` — Rumo a 20 FPS NVIDIA):** Atualização completa do motor NVIDIA para a base **`VIctory-NVIDIA v2026.11.29.05`** (`41adb55`) + **8 PRs de CPU hotpath** (`#3476` `SWEEP_ASIDE`/`BURY_ASIDE`/`QUEUE_POST`, `#3480`, `#2605`, `#3105` AVX2 `watch`, `#3108`, `#3109`, `#3395`, `#3500` eliminando engasgos de 55 ms) + **7 commits Wave32 DXIL NVIDIA (`#3501`)** + **6 commits `VICTORY_THIN` (`#3502`)** + **controles in-memory da engine RAGE 9 (`VIctory-Hydra`)** (`Sombras 1024px`, `Volumetria 128px`, `LOD Scale`, `Small Cull` e `Vehicle LOD`) + **PGO LLVM `x86-64-v3`**.
+> **Novo em v2.3.1 (`v20 PGO TURBO` - Rumo a 20 FPS NVIDIA):** Atualização completa do motor NVIDIA para a base **`VIctory-NVIDIA v2026.11.29.05`** (`41adb55`) + **8 PRs de CPU hotpath** (`#3476` `SWEEP_ASIDE`/`BURY_ASIDE`/`QUEUE_POST`, `#3480`, `#2605`, `#3105` AVX2 `watch`, `#3108`, `#3109`, `#3395`, `#3500` eliminando engasgos de 55 ms) + **7 commits Wave32 DXIL NVIDIA (`#3501`)** + **6 commits `VICTORY_THIN` (`#3502`)** + **controles in-memory da engine RAGE 9 (`VIctory-Hydra`)** (`Sombras 1024px`, `Volumetria 128px`, `LOD Scale`, `Small Cull` e `Vehicle LOD`) + **PGO LLVM `x86-64-v3`**.
 >
 > **Medido na RTX 3060 12 GB + Ryzen 5 5600GT (6 núcleos, 1080p DLSS 4 Preset K, FrameGen OFF, HUD F3 ON):**
 > - **Prisão:** subiu de `14,74` (`v19 PGO`) para **`17,88 FPS` (`Perf K`, `MAX 20`)** e **`18,94 FPS` `final12` / `19,4 NATIVE` (`MAX 21` em `Ultra K`, `+28,5%`, `1% low 16`, `51,5 ms/quadro`)** com iluminação e cabelo intactos (`mean=62,7 / p50=39`).
@@ -27,9 +27,15 @@
 | **Configurações em 4 Abas** | Menu organizado em **Imagem**, **Tela e Controles**, **Luz e Efeitos (inclui Hydra RAGE 9: Sombras, Volumetria, LOD, Small Cull)** e **Motor** (P-Cores, Placed Order, Pacote Turbo `v20`, Relay, Card Steps, Soft Views, `RO_BAR` ReBAR PCIe 4/5 e troca opcional de `.exe`). |
 | **Patch `v20` Completo** | [`patches/VIctory-NVIDIA-v2026.11.29.05-rtx3060-v20.patch`](patches/VIctory-NVIDIA-v2026.11.29.05-rtx3060-v20.patch) sobre `VIctory-NVIDIA v2026.11.29.05` (`41adb55`): 8 PRs de CPU hotpath (`#3476/#3480/#2605/#3105/#3108/#3109/#3395/#3500`), Wave32 DXIL (`#3501`), `VICTORY_THIN` (`#3502`), Hydra RAGE 9, HUD F3 colorido, `CardCpu::Lazy` e leitura NVMe `OVERLAPPED`. |
 | **Aquecimento de Cache** | Botões dedicados **`AQUECER SHADERS`**, **`AQUECER PIPELINES`** e **`PRÉ-COMPILAR TUDO`** com barra de progresso em tempo real, aviso contra cache frio (1–2 FPS) e caches isolados por arquitetura. |
-| **Limpeza de RAM (40s)** | Aplica `EmptyWorkingSet` no processo do jogo sob pressão de RAM (`>= 78%` ou `< 5 GiB` livres) para conter vazamento sem causar stutter em PCs com 32 GB+ RAM. |
+| **Limpeza de RAM (40s)** | Aplica `EmptyWorkingSet` no processo do jogo sob pressão de RAM (`>= 78%` ou `< 5 GiB` livres). É opcional: em PCs com 32 GB+ pode ser desativada nas configurações para eliminar qualquer pausa residual. |
 | **Atualizador pelo GitHub** | Botão **`ATUALIZAÇÕES`** verifica novos commits no repositório `luiksksk/public-changes-dedsec` automaticamente ao abrir e aplica a atualização em 1 clique (via `git pull --ff-only` ou ZIP oficial do GitHub com backup automático, preservando suas configurações, saves e caches). |
 | **Gerenciador de Dependências** | Botão **`DEPENDÊNCIAS`** verifica e instala pacotes Python, Microsoft Agility SDK 1.620.2, NVIDIA DLSS, AMD FidelityFX SDK v2.4.0 e os runtimes oficiais. |
+
+> **Avisos importantes**
+>
+> - **AMD RX 580 / Polaris / GCN:** a cobertura testada é apenas **RX 580 8 GB**. Em placas com menos VRAM, presets agressivos ou drivers antigos, pode ocorrer **GPU hang / tela preta**. Recomenda-se **8 GB de VRAM** e **16 GB de RAM** no mínimo; o perfil `1280x720` com FSR `ultra-performance` é o mais estável.
+> - **Limpeza de RAM:** não há garantia de ausência de stutter em todos os cenários. Se notar pausas periódicas, desative a limpeza automática nas configurações.
+> - **Versão exibida:** o número vem de `launcher/version.json`. Para builds locais sem `git`, o commit instalado é lido de `%LOCALAPPDATA%\VictoryEngineDeck\install-state.json`.
 
 ### Prévia da Interface
 
@@ -81,8 +87,8 @@ Use Windows 10 ou 11 x64, CPU com AVX2 e GPU Direct3D 12 com Shader Model 6.6 e 
 Abra o PowerShell para baixar e compilar o projeto.
 
 ```powershell
-git clone https://github.com/luiksksk/gta6-victory-rtx3060.git
-cd gta6-victory-rtx3060
+git clone https://github.com/luiksksk/public-changes-dedsec.git
+cd public-changes-dedsec
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\VIctory.ps1 -Acao Compilar
 ```
 

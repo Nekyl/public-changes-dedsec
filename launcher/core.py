@@ -348,6 +348,18 @@ def _quarantine_config(path: Path) -> Optional[Path]:
         return None
 
 
+GITHUB_TOKEN_ENV_VARS = ("VICTORY_GITHUB_TOKEN", "GITHUB_TOKEN")
+
+
+def github_token_from_env() -> str:
+    """Reads the GitHub token from the environment so it is never persisted in JSON."""
+    for name in GITHUB_TOKEN_ENV_VARS:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return ""
+
+
 @dataclass
 class LauncherConfig:
     engine: str = "nvidia"  # "nvidia" | "amd_rdna" | "amd_rx580"
@@ -459,7 +471,10 @@ class LauncherConfig:
 
     def save(self, path: Path = CONFIG_PATH) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False), encoding="utf-8")
+        data = asdict(self)
+        # Secrets never touch the JSON file: use the environment variable instead.
+        data.pop("github_token", None)
+        path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
     @classmethod
     def load(
@@ -550,6 +565,25 @@ class LauncherConfig:
             warn(
                 f"Configuração {path.name}: valores inválidos ignorados ({detail}). "
                 "Os padrões foram usados nesses campos e o arquivo original foi preservado."
+            )
+
+        # GitHub token: environment wins; a legacy plaintext token is migrated out of the file.
+        legacy_token = str(raw.get("github_token", "") or "").strip()
+        cfg.github_token = github_token_from_env() or legacy_token
+        if legacy_token:
+            removed = False
+            if not problems:
+                try:
+                    stripped = dict(raw)
+                    stripped.pop("github_token", None)
+                    path.write_text(json.dumps(stripped, indent=2, ensure_ascii=False), encoding="utf-8")
+                    removed = True
+                except OSError:
+                    pass
+            state = "removido" if removed else "mantido no arquivo preservado"
+            warn(
+                f"Configuração {path.name}: o token do GitHub foi {state} do JSON. "
+                "Defina a variável de ambiente VICTORY_GITHUB_TOKEN para mantê-lo entre sessões."
             )
 
         # Auto-repair if user accidentally picked game_scarlett_master.exe as the emulator .exe!
