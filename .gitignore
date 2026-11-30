@@ -61,6 +61,7 @@
 !/ferramentas/compilar-v19-e-rx580.ps1
 !/patches/VIctory-NVIDIA-v2026.11.29.01-rtx3060-v19.patch
 !/patches/VIctory-NVIDIA-v2026.11.29.05-rtx3060-v20.patch
+!/patches/VIctory-NVIDIA-v2026.11.30.01-rtx3060-v21.patch
 !/perf-profiles/
 /perf-profiles/*
 !/perf-profiles/skip-perfil25-competitivo-v18.txt

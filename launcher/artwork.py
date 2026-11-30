@@ -106,7 +106,7 @@ def render_deck_backdrop(
     f_brand = load_font(["segoeuib.ttf", "arialbd.ttf"], max(1, S(15)))
     f_sub = load_font(["consolab.ttf", "segoeui.ttf"], max(1, S(10)))
     draw.text((S(64), S(27)), "VICTORY DECK", font=f_brand, fill=(242, 246, 252, 255), anchor="lm")
-    draw.text((S(64), S(45)), "MULTI-GPU · v2.3", font=f_sub, fill=(*accent, 235), anchor="lm")
+    draw.text((S(64), S(45)), "MULTI-GPU · v2.4", font=f_sub, fill=(*accent, 235), anchor="lm")
     draw.line([(S(16), S(68)), (sidebar - S(16), S(68))], fill=(34, 46, 68, 180), width=one_px)
 
     # Hardware Detected card in sidebar
