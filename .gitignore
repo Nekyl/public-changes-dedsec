@@ -33,6 +33,7 @@ launcher-errors.log
 *.zip
 *.7z
 *.tar.gz
+*.lnk
 
 # --- Ambiente e segredos ---
 .env
