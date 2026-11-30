@@ -22,11 +22,28 @@ from core import (
     resolve_fidelityfx_dir,
     trim_working_set,
 )
+from app import WIN_H, WIN_W, calculate_layout_transform
 from deps import get_pe_file_version, inspect_dependencies, is_agility_sdk_current
 from updater import LocalVersion, PRESERVE_NAMES, UpdateCheckResult
 
 
 class EngineDeckTests(unittest.TestCase):
+    def test_responsive_window_keeps_aspect_and_centers_content(self) -> None:
+        small = calculate_layout_transform(810, 488)
+        self.assertAlmostEqual(small.scale, 0.75)
+        self.assertAlmostEqual(small.offset_x, 0.0)
+        self.assertAlmostEqual(small.offset_y, 0.25)
+
+        wide = calculate_layout_transform(1600, 650)
+        self.assertAlmostEqual(wide.scale, 650 / WIN_H)
+        self.assertGreater(wide.offset_x, 0.0)
+        self.assertEqual(wide.offset_y, 0.0)
+
+        tall = calculate_layout_transform(WIN_W, 900)
+        self.assertAlmostEqual(tall.scale, 1.0)
+        self.assertEqual(tall.offset_x, 0.0)
+        self.assertGreater(tall.offset_y, 0.0)
+
     def test_gpu_classification_covers_nvidia_rdna_and_rx580(self) -> None:
         self.assertEqual(classify_gpu_engine("NVIDIA GeForce RTX 3060"), ("nvidia", True))
         self.assertEqual(classify_gpu_engine("NVIDIA GeForce GTX 1660 SUPER"), ("nvidia", True))
@@ -230,9 +247,12 @@ class EngineDeckTests(unittest.TestCase):
             clear_engine_cache(cfg)
             self.assertFalse((root / "cache-nv" / "pipelines").exists())
 
-            # 3. backup_saves works without LAB_DIR
+            # 3. backup_saves works without LAB_DIR and never overwrites a backup made in the same second
             zip_out = backup_saves(cfg.data_dir, backups_root=root / "backups")
+            second_zip = backup_saves(cfg.data_dir, backups_root=root / "backups")
             self.assertTrue(zip_out.exists())
+            self.assertTrue(second_zip.exists())
+            self.assertNotEqual(zip_out, second_zip)
 
             # 4. FidelityFX DLLs staged in rx580/fidelityfx must be seen identically by deps AND all 3 engines
             ffx = root / "bin-amd-rx580" / "fidelityfx"

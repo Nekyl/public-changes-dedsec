@@ -1069,7 +1069,8 @@ def backup_saves(data_dir: str, backups_root: Optional[Path] = None) -> Path:
         raise FileNotFoundError(f"Pasta de saves não encontrada: {src}")
     dest_root = backups_root if backups_root is not None else (LAB_DIR / "backups-saves" if LAB_DIR.exists() else DECK_USER_HOME / "backups-saves")
     dest_root.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
+    # Microssegundos evitam que dois cliques no mesmo segundo sobrescrevam o backup anterior.
+    stamp = time.strftime("%Y%m%d-%H%M%S") + f"-{time.time_ns() % 1_000_000:06d}"
     dst = dest_root / f"save-backup-{stamp}.zip"
     with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=5) as zf:
         for file in src.rglob("*"):
