@@ -79,22 +79,23 @@ class EngineDeckTests(unittest.TestCase):
         self.assertEqual(rdna_env["VICTORY_PORT_CONSTANTS"], "1")
         self.assertEqual(rdna_env["VICTORY_WS_TRIM_COOLDOWN_S"], "40")
 
-        # 3. AMD RX 580 (No Mesh Shaders + anti-freeze THIN=1 + 8 GB overflow + quality patches)
-        rx = LauncherConfig()
+        # 3. AMD RX 580 (simo-rx580 v0.2.0: NO legacy GI_STANDIN_SKIP / MESH_POOL_MB=8; uses `shaders` + `warm`!)
+        rx = LauncherConfig(rx580_exe=r"C:\nonexistent-simo\victory-rx580.exe")
         rx.set_engine("amd_rx580")
         rx_env = build_victory_env(rx, base_env={})
-        self.assertEqual(rx_env["VICTORY_MESH_FALLBACK"], "1")
-        self.assertEqual(rx_env["VICTORY_WAVE32_HALVES"], "1")
-        self.assertEqual(rx_env["VICTORY_GI_STANDIN"], "1")
+        self.assertNotIn("VICTORY_GI_STANDIN_SKIP", rx_env)
+        self.assertNotIn("VICTORY_MESH_POOL_MB", rx_env)
+        self.assertNotIn("VICTORY_FSR", rx_env)
+        self.assertEqual(rx_env["VICTORY_MESH_SLOT_MB"], "32")
         self.assertEqual(rx_env["VICTORY_THIN"], "1")
         self.assertEqual(rx_env["VICTORY_TEXTURE_OVERFLOW_L0"], "1")
         self.assertEqual(rx_env["VICTORY_CARD_ROOM_FOR_TARGETS_MB"], "384")
         self.assertEqual(rx_env["VICTORY_TITLE_HIGHEST"], "-1")
         self.assertEqual(rx_env["VICTORY_UPSCALER"], "6")
         self.assertIn("0x1c9bea0=", rx_env["VICTORY_PATCH"])
-        self.assertEqual(rx_env["VICTORY_FSR"], "ultra-performance")
-        self.assertEqual(build_command(rx, "shaders")[1:3], ["translate", "--cache"])
-        self.assertEqual(build_command(rx, "warm")[1:4], ["translate", "--cache", "--pipelines"])
+        self.assertEqual(build_command(rx, "shaders")[1], "shaders")
+        self.assertEqual(build_command(rx, "preload")[1], "shaders")
+        self.assertEqual(build_command(rx, "warm")[1], "warm")
 
     def test_rx580_binary_and_amd_signed_fidelityfx_are_staged(self) -> None:
         if not DEFAULT_RX580_EXE.exists():
@@ -137,7 +138,8 @@ class EngineDeckTests(unittest.TestCase):
         self.assertEqual(rtx2060_env["VICTORY_WINDOW_MAX"], "1280x720")
         self.assertEqual(rtx2060_env["VICTORY_ADAPTER"], "NVIDIA GeForce RTX 2060")
 
-        # High-end PC (i9-14900K 32t + RTX 5070 12GB + 32GB RAM) gets full upstream throughput, AconteseNvidia switches & discrete GPU pin!
+        # High-end CPU + 12 GB RTX 5070 + 32 GB RAM + DLSS MFG 4x: full CPU threads, SAFE 12 GB VRAM budget,
+        # VICTORY_DYNAMIC_SLOTS=262144 & 76% texture room to prevent 0x887A0005/6 (2289696773) GPU hang!
         rtx5070_cfg = LauncherConfig(
             engine="nvidia", console="series-x", series_x_res="1440", framegen="dlss", framegen_mult=4, fullscreen=True
         )
@@ -160,8 +162,17 @@ class EngineDeckTests(unittest.TestCase):
         self.assertEqual(rtx5070_env["VICTORY_HELPER_PRIORITY"], "1")
         self.assertEqual(rtx5070_env["VICTORY_KEEP_FREED"], "1")
         self.assertEqual(rtx5070_env["VICTORY_WS_TRIM_MB"], "0")
-        self.assertEqual(rtx5070_env["VICTORY_CARD_BUFFERS_MB"], "2048")
-        self.assertEqual(rtx5070_env["VICTORY_TEXTURE_MAX"], "2048")
+        self.assertEqual(rtx5070_env["VICTORY_DYNAMIC_SLOTS"], "262144")
+        self.assertEqual(rtx5070_env["VICTORY_CARD_BUFFERS_MB"], "1536")
+        self.assertEqual(rtx5070_env["VICTORY_TEXTURE_MAX"], "1024")
+        self.assertEqual(rtx5070_env["VICTORY_TEXTURE_ROOM_PERCENT"], "76")
+
+        # 16 GB+ card (RTX 5080) unlocks full 2048 MB mega VRAM buffers
+        rtx5080_env = build_victory_env(
+            rtx5070_cfg, base_env={}, detected_vram_gib=16.0, detected_gpu_name="NVIDIA GeForce RTX 5080", detected_cpu_threads=32, detected_ram_gib=32.0
+        )
+        self.assertEqual(rtx5080_env["VICTORY_CARD_BUFFERS_MB"], "2048")
+        self.assertEqual(rtx5080_env["VICTORY_TEXTURE_MAX"], "2048")
 
         deps = inspect_dependencies(cfg)
         self.assertEqual(len(deps), 6)
@@ -272,14 +283,15 @@ class EngineDeckTests(unittest.TestCase):
         self.assertEqual(env.get("VICTORY_LOW_SHADOWS"), "2")
         self.assertEqual(env.get("VICTORY_LOW_VOLUMETRIC"), "1")
         self.assertEqual(env.get("VICTORY_LOD_SCALE"), "0.25")
-        self.assertEqual(env.get("VICTORY_SMALL_CULL"), "4.5")
+        self.assertEqual(env.get("VICTORY_SMALL_CULL"), "2.0")
         self.assertEqual(env.get("VICTORY_VEHICLE_LOD_BIAS"), "2.0")
 
-        # v20 20 FPS TURBO preset sets DLSS UltraPerformance K + Hydra ON
+        # v20 20 FPS TURBO preset sets DLSS UltraPerformance K + Hydra ON + aggressive cull
         nv.apply_preset("maxfps")
         env_turbo = build_victory_env(nv, base_env={})
         self.assertEqual(env_turbo.get("VICTORY_DLSS_MODE"), "ultraperformance")
         self.assertEqual(env_turbo.get("VICTORY_LOW_SHADOWS"), "2")
+        self.assertEqual(env_turbo.get("VICTORY_SMALL_CULL"), "4.5")
 
         # v20 ORIGINAL preset disables all Hydra RAGE 9 overrides cleanly
         nv.apply_preset("qualidade")

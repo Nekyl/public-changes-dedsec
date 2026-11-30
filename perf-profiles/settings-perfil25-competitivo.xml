@@ -24,7 +24,7 @@
     <versionMajor value="6" />
     <versionMinor value="0" />
     <asyncComputeEnabled value="true" />
-    <damageModelsEnabled value="false" />
+    <damageModelsEnabled value="true" />
     <decorationResolutionShift value="2" />
     <directionalScreenSpaceShadowQuality value="0.000000" />
     <fsrSharpen value="0.200000" />
@@ -43,7 +43,7 @@
     <texLodScale_SLOD2 value="10.000000" />
     <texLodScale_SLOD3 value="16.000000" />
     <texLodScale_SLOD4 value="32.000000" />
-    <smallCullThreshold value="4.000000" />
+    <smallCullThreshold value="1.500000" />
     <maxTexUpgradesPerFrame value="3" />
     <lensFlaresScreenResDivExponent value="4" />
     <motionBlur value="false" />

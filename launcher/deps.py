@@ -9,16 +9,33 @@ import ctypes
 import io
 import json
 import os
+import re
 import shutil
+import struct
 import subprocess
 import sys
+import tempfile
 import urllib.request
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from core import LauncherConfig, resolve_fidelityfx_dir, resolve_streamline_dir
+from core import LOCAL_APPDATA, LauncherConfig, resolve_fidelityfx_dir, resolve_streamline_dir
+
+STREAMLINE_TAG = "v2.14.16"
+STREAMLINE_ZIP_URL = f"https://github.com/NVIDIA-RTX/Streamline/releases/download/{STREAMLINE_TAG}/streamline-sdk-{STREAMLINE_TAG}.zip"
+STREAMLINE_DLLS: Tuple[str, ...] = (
+    "sl.interposer.dll",
+    "sl.common.dll",
+    "sl.dlss.dll",
+    "sl.dlss_g.dll",
+    "sl.reflex.dll",
+    "sl.pcl.dll",
+    "nvngx_dlss.dll",
+    "nvngx_dlssg.dll",
+)
 
 GPUOPEN_FFX_MIRRORS = (
     "https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/v2.4.0/Kits/FidelityFX/signedbin",
@@ -414,6 +431,160 @@ def _compile_runtime_fallback(mode: str, log: Callable[[str], None], cf: int) ->
     return (False, f"Compilação {mode} falhou: {last_line or rc}")
 
 
+def _download_range(url: str, start: int, end: int, timeout: int = 120) -> bytes:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "VIctory-Engine-Deck/2.3",
+            "Range": f"bytes={start}-{end}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if getattr(resp, "status", 200) != 206:
+            raise RuntimeError(f"Servidor não retornou HTTP 206 (status {getattr(resp, 'status', '?')}).")
+        return resp.read()
+
+
+def _install_nvidia_dlss(cfg: LauncherConfig, log: Callable[[str], None]) -> Tuple[bool, str]:
+    """Downloads NVIDIA Streamline + DLSS 4 DLLs directly from NVIDIA's official GitHub Release
+    in pure Python (HTTP Range partial ZIP extraction, with automatic full-ZIP streaming fallback).
+    Requires NO victory.exe, NO PowerShell, NO Expand-Archive, and NO brittle Authenticode revocation checks."""
+    sl_root = LOCAL_APPDATA / "victory" / "nvidia-sdk" / "Streamline"
+    bin_dir = sl_root / "bin" / "x64"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+
+    missing = [n for n in STREAMLINE_DLLS if not _is_valid_pe(bin_dir / n)]
+    if not missing:
+        return (True, f"NVIDIA Streamline {STREAMLINE_TAG} + DLSS já instalados em {bin_dir}!")
+
+    dll_set = {n.lower() for n in STREAMLINE_DLLS}
+    want_re = re.compile(r"(^|/)bin/x64/([^/]+\.dll|[^/]*license[^/]*\.txt)$|^([^/]+/)?license\.txt$", re.I)
+
+    def _wanted_dest(zip_name: str) -> Optional[Path]:
+        norm = zip_name.replace("\\", "/")
+        if "/development/" in norm.lower():
+            return None
+        if not want_re.search(norm):
+            return None
+        base = norm.rsplit("/", 1)[-1]
+        low = base.lower()
+        if low.endswith(".dll"):
+            return (bin_dir / base) if low in dll_set else None
+        if "/bin/x64/" in norm.lower():
+            return bin_dir / base
+        return sl_root / base
+
+    # 1. Fast path: HTTP Range partial extraction (~70 MB instead of 276 MB full ZIP!)
+    try:
+        log(f"Conectando ao GitHub oficial da NVIDIA (Streamline {STREAMLINE_TAG})...")
+        head_req = urllib.request.Request(
+            STREAMLINE_ZIP_URL,
+            method="HEAD",
+            headers={"User-Agent": "VIctory-Engine-Deck/2.3"},
+        )
+        with urllib.request.urlopen(head_req, timeout=30) as hr:
+            real_url = hr.geturl()
+            total_len = int(hr.headers.get("Content-Length", "0"))
+        if total_len < 10_000_000:
+            raise RuntimeError("Tamanho do pacote NVIDIA inválido no HEAD.")
+
+        tail_len = min(total_len, 2 * 1024 * 1024)
+        tail = _download_range(real_url, total_len - tail_len, total_len - 1, timeout=60)
+        eocd = tail.rfind(b"PK\x05\x06")
+        if eocd < 0 or eocd + 22 > len(tail):
+            raise RuntimeError("Diretório ZIP (EOCD) não encontrado.")
+        cd_size, cd_off = struct.unpack_from("<II", tail, eocd + 12)
+        if cd_off == 0xFFFFFFFF:
+            raise RuntimeError("ZIP64 — usando fallback completo.")
+        tail_start = total_len - tail_len
+        if cd_off >= tail_start and (cd_off - tail_start + cd_size) <= len(tail):
+            cd_bytes = tail[cd_off - tail_start : cd_off - tail_start + cd_size]
+        else:
+            cd_bytes = _download_range(real_url, cd_off, cd_off + cd_size - 1, timeout=60)
+
+        pos = 0
+        got = 0
+        while pos + 46 <= len(cd_bytes) and cd_bytes[pos : pos + 4] == b"PK\x01\x02":
+            method, _, _, _, comp_sz, uncomp_sz, name_len, extra_len, comment_len = struct.unpack_from("<HHHIIIHHH", cd_bytes, pos + 10)
+            lh_off = struct.unpack_from("<I", cd_bytes, pos + 42)[0]
+            entry_name = cd_bytes[pos + 46 : pos + 46 + name_len].decode("utf-8", errors="replace")
+            pos += 46 + name_len + extra_len + comment_len
+            dst = _wanted_dest(entry_name)
+            if dst is None:
+                continue
+            if dst.suffix.lower() == ".dll" and _is_valid_pe(dst):
+                log(f"Já válida: {dst.name}")
+                got += 1
+                continue
+            log(f"Baixando {dst.name} ({uncomp_sz / (1024 * 1024):.1f} MiB)...")
+            end_byte = min(total_len - 1, lh_off + 30 + name_len + 2048 + comp_sz - 1)
+            piece = _download_range(real_url, lh_off, end_byte, timeout=180)
+            if len(piece) < 30 or piece[:4] != b"PK\x03\x04":
+                raise RuntimeError(f"Cabeçalho local inválido para {dst.name}.")
+            ln_len, le_len = struct.unpack_from("<HH", piece, 26)
+            data_off = 30 + ln_len + le_len
+            if data_off + comp_sz > len(piece):
+                piece = _download_range(real_url, lh_off, min(total_len - 1, lh_off + data_off + comp_sz - 1), timeout=180)
+            packed = piece[data_off : data_off + comp_sz]
+            if method == 0:
+                raw_out = packed
+            elif method == 8:
+                raw_out = zlib.decompress(packed, -15)
+            else:
+                raise RuntimeError(f"Compressão ZIP não suportada ({method}) em {dst.name}.")
+            if len(raw_out) != uncomp_sz:
+                raise RuntimeError(f"Tamanho divergente em {dst.name}: {len(raw_out)} != {uncomp_sz}.")
+            if dst.suffix.lower() == ".dll" and (len(raw_out) < 10_000 or raw_out[:2] != b"MZ"):
+                raise RuntimeError(f"DLL inválida recebida: {dst.name}.")
+            tmp = dst.with_suffix(dst.suffix + ".part")
+            tmp.write_bytes(raw_out)
+            tmp.replace(dst)
+            got += 1
+    except Exception as exc:
+        log(f"Extração parcial HTTP Range falhou ({exc}); baixando ZIP oficial completo (~263 MiB)...")
+
+    # 2. Fallback: stream full official NVIDIA ZIP to temp file and extract cleanly with Python zipfile
+    still_missing = [n for n in STREAMLINE_DLLS if not _is_valid_pe(bin_dir / n)]
+    if still_missing:
+        with tempfile.TemporaryDirectory() as td:
+            zip_path = Path(td) / f"streamline-sdk-{STREAMLINE_TAG}.zip"
+            req = urllib.request.Request(STREAMLINE_ZIP_URL, headers={"User-Agent": "VIctory-Engine-Deck/2.3"})
+            with urllib.request.urlopen(req, timeout=300) as resp, zip_path.open("wb") as fh:
+                total_b = int(resp.headers.get("Content-Length", "0"))
+                dl_b = 0
+                last_pct = -10
+                while True:
+                    chunk = resp.read(512 * 1024)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    dl_b += len(chunk)
+                    if total_b > 0:
+                        pct = int(dl_b * 100 / total_b)
+                        if pct >= last_pct + 15:
+                            last_pct = pct
+                            log(f"Baixando Streamline {STREAMLINE_TAG}: {pct}% ({dl_b / (1024 * 1024):.0f}/{total_b / (1024 * 1024):.0f} MiB)...")
+            log("Extraindo DLLs oficiais NVIDIA Streamline + DLSS...")
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                for name in zf.namelist():
+                    dst = _wanted_dest(name)
+                    if dst is None:
+                        continue
+                    data = zf.read(name)
+                    if dst.suffix.lower() == ".dll" and (len(data) < 10_000 or data[:2] != b"MZ"):
+                        continue
+                    dst.write_bytes(data)
+
+    # Verify core DLLs
+    if _is_valid_pe(bin_dir / "sl.interposer.dll") and _is_valid_pe(bin_dir / "nvngx_dlss.dll"):
+        present = sum(1 for n in STREAMLINE_DLLS if _is_valid_pe(bin_dir / n))
+        return (True, f"NVIDIA Streamline {STREAMLINE_TAG} + DLSS ({present}/{len(STREAMLINE_DLLS)} DLLs) instalados em {bin_dir}!")
+    sl_dir = resolve_streamline_dir(cfg)
+    if _is_valid_pe(sl_dir / "sl.interposer.dll") and _is_valid_pe(sl_dir / "nvngx_dlss.dll"):
+        return (True, f"NVIDIA Streamline + DLSS prontos em {sl_dir}!")
+    return (False, f"Falha ao baixar NVIDIA Streamline {STREAMLINE_TAG}. Verifique sua internet/antivírus e tente novamente.")
+
+
 def install_dependency(
     key: str,
     cfg: LauncherConfig,
@@ -440,30 +611,7 @@ def install_dependency(
             return _install_d3d12(cfg, log, cf)
 
         if key == "nvidia_dlss":
-            nv_exe = Path(cfg.victory_exe)
-            if not _is_valid_pe(nv_exe):
-                return (False, "Baixe o Runtime VIctory (victory.exe) primeiro para instalar o DLSS.")
-            log("Baixando NVIDIA Streamline + DLSS oficial (~70 MB) via victory.exe get-dlss...")
-            # Do NOT override VICTORY_STREAMLINE_DIR here: victory.exe get-dlss writes to
-            # %LOCALAPPDATA%\victory\nvidia-sdk\Streamline\bin\x64 which resolve_streamline_dir() checks first!
-            env = {k: v for k, v in os.environ.items() if k != "VICTORY_STREAMLINE_DIR"}
-            proc = subprocess.run(
-                [str(nv_exe), "get-dlss"],
-                cwd=str(nv_exe.parent),
-                env=env,
-                creationflags=cf,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=300,
-            )
-            if proc.returncode != 0:
-                return (False, f"victory get-dlss falhou: {(proc.stderr or proc.stdout).strip()[:160]}")
-            sl_dir = resolve_streamline_dir(cfg)
-            if _is_valid_pe(sl_dir / "sl.interposer.dll") and _is_valid_pe(sl_dir / "nvngx_dlss.dll"):
-                return (True, f"NVIDIA Streamline + DLSS prontos em {sl_dir}!")
-            return (False, f"get-dlss terminou, mas sl.interposer.dll/nvngx_dlss.dll não encontrados em {sl_dir}.")
+            return _install_nvidia_dlss(cfg, log)
 
         if key == "amd_fsr":
             # Always stage into rx580's fidelityfx/ so all 3 engines resolve the exact same folder

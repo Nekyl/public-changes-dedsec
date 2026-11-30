@@ -623,10 +623,10 @@ class VictoryEngineDeckApp:
         stream_txt = f"NVMe Cache: {self.cache_status.stream_cache_gib:.1f} GiB" if self.cache_status.stream_cache_gib > 0.1 else ""
         self.canvas.itemconfigure(self.txt_stream_cache, text=stream_txt)
 
-        # Warming button subtitles adapt to RX 580 vs v19
+        # Warming button subtitles adapt to RX 580 vs v20
         if eng == "amd_rx580":
-            self.btn_warm_shaders.set_style("AQUECER SHADERS", (22, 31, 48), (30, 42, 66), subtitle="translate --cache (Compute+VS)")
-            self.btn_warm_pipes.set_style("AQUECER PIPELINES", (22, 31, 48), (30, 42, 66), subtitle="translate --cache --pipelines (RX 580)")
+            self.btn_warm_shaders.set_style("AQUECER SHADERS", (22, 31, 48), (30, 42, 66), subtitle=f"victory-rx580 shaders --jobs {self.cfg.shader_jobs}")
+            self.btn_warm_pipes.set_style("AQUECER PIPELINES", (22, 31, 48), (30, 42, 66), subtitle=f"victory-rx580 warm --jobs {self.cfg.warm_jobs}")
         else:
             self.btn_warm_shaders.set_style("AQUECER SHADERS", (22, 31, 48), (30, 42, 66), subtitle="Traduz todos os shaders DXIL p/ cache")
             self.btn_warm_pipes.set_style("AQUECER PIPELINES", (22, 31, 48), (30, 42, 66), subtitle=f"victory warm --jobs {self.cfg.warm_jobs} (PSOs)")
@@ -778,7 +778,9 @@ class VictoryEngineDeckApp:
                     self._log("Dica: 0xE06D7363 = erro DX12/C++. Atualize D3D12Core.dll 1.620.2 em DEPENDÊNCIAS.")
                 elif u32 == 0x80000003:
                     self._log("Dica: 0x80000003 = memória virtual/VRAM insuficiente (veja o aviso).")
-                if ran_s < 30.0:
+                elif u32 in (0x887A0005, 0x887A0006, 0x887A0007):
+                    self._log("Dica: 0x887A0005/6 = GPU reset/TDR. Tente Relay=1 (Aba 4) ou FG 2x/3x em placas 12 GB.")
+                if ran_s < 30.0 or u32 in (0x887A0005, 0x887A0006, 0x887A0007):
                     self._show_crash_dialog(rc, u32, diag)
             self._refresh_ui()
 
@@ -885,6 +887,14 @@ class VictoryEngineDeckApp:
                 "• Abra DEPENDÊNCIAS e atualize o Direct3D 12 Agility SDK para 1.620.2.\n"
                 "• Se estiver em GPU sem Mesh Shaders (RX 580 / GTX 10), use o modo AMD RX 580 · SEM MESH."
             )
+        elif u32 in (0x887A0005, 0x887A0006, 0x887A0007):
+            cause = (
+                f"Código {rc} (0x{u32:08X} — DXGI_ERROR_DEVICE_REMOVED / GPU perdida no relay).\n\n"
+                "• O launcher v2.3.1 já aplica a correção contra o travamento RTX 40/50 (shader 4fb416369fc50b6e + VICTORY_DYNAMIC_SLOTS=262144).\n"
+                "• Se o erro voltar durante gameplay (especialmente com DLSS MFG 4x–6x em placa de 12 GB como RTX 5070):\n"
+                "  1) Em CONFIGURAÇÕES → Aba 4 (MOTOR), mude 'Relay (Velocidade)' de 2 para 1.\n"
+                "  2) Em CONFIGURAÇÕES → Aba 1 (IMAGEM), teste DLSS FG 2x ou 3x (ou 'VRAM para Texturas' em 70%)."
+            )
         else:
             cause = (
                 f"O jogo encerrou logo ao abrir (código {rc} / 0x{u32:08X}).\n\n"
@@ -952,14 +962,19 @@ class VictoryEngineDeckApp:
             if skip_p is not None:
                 self._log("Listas anti-travamento RX 580 (killfx/RT) aplicadas.")
 
-        # Warn if shader/pipeline cache is completely cold (prevents 1–2 FPS live shader compilation!)
+        # Warn if shader/pipeline cache is completely cold (prevents 1–2 FPS live shader compilation / black 3D on RX 580!)
         self.cache_status = inspect_cache_status(self.cfg.active_cache_dir(), self.cfg.stream_cache_dir)
         if not self.cache_status.is_warm:
+            cold_detail = (
+                "Na AMD RX 580, abrir o jogo sem pré-traduzir os shaders faz as cutscenes e o mundo 3D "
+                "ficarem com TELA PRETA (mostrando apenas telas 2D como Rockstar Presents, créditos e Prólogo)."
+                if self.cfg.engine == "amd_rx580"
+                else "Abrir o jogo sem pré-compilar faz o FPS ficar em 1–2 FPS (mesmo em i9 + RTX 5070) "
+                "enquanto compila milhares de shaders durante o jogo."
+            )
             ans = messagebox.askyesnocancel(
-                "Cache de Shaders Frio (aviso de FPS)",
-                "O cache de shaders e pipelines desta GPU ainda está VAZIO!\n\n"
-                "Abrir o jogo sem pré-compilar faz o FPS ficar em 1–2 FPS (mesmo em i9 + RTX 5070) "
-                "enquanto compila milhares de shaders durante o jogo.\n\n"
+                "Cache de Shaders Frio (aviso importante)",
+                f"O cache de shaders e pipelines desta GPU ainda está VAZIO!\n\n{cold_detail}\n\n"
                 "• SIM: rodar PRÉ-COMPILAR TUDO agora (recomendado)\n"
                 "• NÃO: abrir o jogo mesmo assim\n"
                 "• CANCELAR: voltar ao launcher",

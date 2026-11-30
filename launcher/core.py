@@ -209,7 +209,7 @@ ENGINE_PRESETS: Dict[str, Dict[str, Dict[str, object]]] = {
     "nvidia": {
         "nitido": {
             "label": "v20 NÍTIDO",
-            "subtitle": "1080p · Perf K · Hydra RAGE 9",
+            "subtitle": "1080p · Perf K · Hydra Seguro",
             "dlss_mode": "performance",
             "dlss_preset": "k",
             "framegen": "off",
@@ -218,7 +218,7 @@ ENGINE_PRESETS: Dict[str, Dict[str, Dict[str, object]]] = {
             "rage_low_shadows": "2",
             "rage_low_volumetric": True,
             "rage_lod_scale": "0.25",
-            "rage_small_cull": "4.5",
+            "rage_small_cull": "2.0",
             "rage_vehicle_lod": "2.0",
         },
         "maxfps": {
@@ -349,7 +349,7 @@ class LauncherConfig:
     rage_low_shadows: str = "2"  # "2" (1024px) | "1" (1280px) | "off"
     rage_low_volumetric: bool = True  # VICTORY_LOW_VOLUMETRIC=1 (128px / 7 mips)
     rage_lod_scale: str = "0.25"  # "0.25" | "0.35" | "0.5" | "off"
-    rage_small_cull: str = "4.5"  # "4.5" | "2.0" | "off"
+    rage_small_cull: str = "2.0"  # "2.0" (safe for mission props!) | "4.5" (max FPS) | "off"
     rage_vehicle_lod: str = "2.0"  # "2.0" | "1.0" | "off"
     # Engine submission & CPU tuning options (from AconteseNvidia v0.2.4 + v20 community PRs)
     fast_cores: bool = True
@@ -530,8 +530,10 @@ def build_victory_env(
         env["VICTORY_ADAPTER"] = detected_gpu_name
 
     if cfg.engine == "amd_rx580":
-        # Verified bymsec/victory-rx580 (simo-rx580 v0.2.0 + rx580/run_rx580.ps1) profile:
-        # THIN=1 + 8 GB residency/texture overflow + skip_rt/killfx prevents post-Jason loading freeze!
+        # Match exact runtime flavor: simo-rx580 v0.2.0 (OldWolf-rx580-simo.zip -> rx580/run_rx580.ps1)
+        # vs legacy rx580-main-fps (translate --cache). Never pass legacy VICTORY_GI_STANDIN_SKIP=1 or
+        # VICTORY_MESH_POOL_MB=8 into simo-rx580 (causes black 3D scenes & dropped meshes!).
+        rx_flavor = _rx580_cli_flavor(cfg.rx580_exe)
         rx_out = cfg.rx580_output if cfg.rx580_output in ("1280x720", "1600x900", "1920x1080") else "1280x720"
         patches = [RX580_DEFAULT_PATCH]
         if cfg.rx580_quality_cut:
@@ -544,29 +546,14 @@ def build_victory_env(
                 "VICTORY_GAME_DIR": cfg.game_dir,
                 "VICTORY_DATA_DIR": cfg.data_dir,
                 "VICTORY_CACHE_DIR": cfg.rx580_cache_dir,
-                "VICTORY_MESH_FALLBACK": "1" if cfg.rx580_force_fallback else "0",
-                "VICTORY_WAVE32_HALVES": "1",
-                "VICTORY_SHADER_LOOP_LIMIT": "256",
-                "VICTORY_MESH_POOL_MB": "8",
-                "VICTORY_MESH_INDIRECT_MB": "8",
-                "VICTORY_MESH_BATCH": "8",
-                "VICTORY_MESH_SLOT_MB": "32",
-                "VICTORY_TEXTURE_MIP_DROP": str(cfg.rx580_mip_drop),
-                "VICTORY_GI_STANDIN": "1",
-                "VICTORY_GI_STANDIN_SKIP": "1",
-                "VICTORY_SKIP_MOVIES": "1",
-                "VICTORY_ROOT_VIEW_LENIENT": "1",
-                "VICTORY_INDIRECT_REST": "0",
-                "VICTORY_SHOW_AFTER": "1",
                 "VICTORY_OUTPUT": rx_out,
-                "VICTORY_WINDOW_MAX": rx_out,
-                "VICTORY_SWAPCHAIN_MAX": rx_out,
                 "VICTORY_UPSCALER": "6",
                 "VICTORY_AMBIENT": "0.6" if cfg.ambient == "0.8" else ("" if cfg.ambient == "off" else cfg.ambient),
                 "VICTORY_PANEL": "1" if cfg.hud_panel else "0",
                 "VICTORY_FPS_LINE": "1" if cfg.fps_line else "0",
+                "VICTORY_SKIP_MOVIES": "1",
                 "VICTORY_PROCESS_PRIORITY": "normal",
-                # Exact tested 8 GB RX 580 residency & texture pool (prevents freeze after Jason loading screen)
+                # Exact tested 8 GB RX 580 residency & texture pool (bymsec/victory-rx580/simo-rx580/rx580/run_rx580.ps1)
                 "VICTORY_RESIDENCY": "1",
                 "VICTORY_RESIDENCY_LIMITED": "1",
                 "VICTORY_LEVELS_ON_DEMAND": "0",
@@ -583,7 +570,7 @@ def build_victory_env(
                 "VICTORY_CARD_BUFFERS_MIN_MB": "1",
                 "VICTORY_BAKE_TEXTURES_MS": "8000",
                 "VICTORY_TEXTURE_NO_WAIT": "1",
-                # Submission & multi-threaded recording (THIN=1 prevents main-thread 'Not Responding'!)
+                # Submission & multi-threaded recording (THIN=1 prevents post-Jason freeze; MESH_SLOT_MB=32 prevents missing 3D)
                 "VICTORY_RELAY": cfg.relay_stage,
                 "VICTORY_RELAY_COPY": "1",
                 "VICTORY_CARD_STEPS": cfg.card_steps_stage,
@@ -595,6 +582,8 @@ def build_victory_env(
                 "VICTORY_INDIRECT_BATCH": cfg.indirect_batch_stage,
                 "VICTORY_PLACED_ORDER": "1" if cfg.placed_order else "0",
                 "VICTORY_PLACED_CUT": "1",
+                "VICTORY_MESH_BATCH": "8",
+                "VICTORY_MESH_SLOT_MB": "32",
                 "VICTORY_JOIN_PARTS": "16",
                 "VICTORY_CARD_AWAKE": "0",
                 "VICTORY_MAP_THREADS": "1",
@@ -602,15 +591,28 @@ def build_victory_env(
                 "VICTORY_THIN": "1",
                 "VICTORY_THIN_THREADS": "4",
                 "VICTORY_LAND_THREADS": "2",
-                "VICTORY_SPARE_LISTS": "256",
-                "VICTORY_ALLOCATOR_RENEW_EVERY": "64",
-                "VICTORY_FRAME_GEN": "0",
                 "VICTORY_PIPELINE_BOOK": "1",
-                "VICTORY_OVERLAY": "hidden",
                 "VICTORY_PATCH": ",".join(patches),
                 "VICTORY_LOG": "warn",
             }
         )
+        if rx_flavor == "legacy_translate":
+            # Legacy rx580-main-fps switches (only when running a locally compiled legacy translate binary)
+            env.update(
+                {
+                    "VICTORY_MESH_FALLBACK": "1" if cfg.rx580_force_fallback else "0",
+                    "VICTORY_WAVE32_HALVES": "1",
+                    "VICTORY_SHADER_LOOP_LIMIT": "256",
+                    "VICTORY_MESH_POOL_MB": "8",
+                    "VICTORY_MESH_INDIRECT_MB": "8",
+                    "VICTORY_TEXTURE_MIP_DROP": str(cfg.rx580_mip_drop),
+                    "VICTORY_GI_STANDIN": "1",
+                    "VICTORY_ROOT_VIEW_LENIENT": "1",
+                    "VICTORY_INDIRECT_REST": "0",
+                    "VICTORY_WINDOW_MAX": rx_out,
+                    "VICTORY_SWAPCHAIN_MAX": rx_out,
+                }
+            )
         if cfg.fullscreen:
             env["VICTORY_FULLSCREEN"] = "1"
         if cfg.mouse_capture:
@@ -623,12 +625,13 @@ def build_victory_env(
         if skip_file is not None:
             env["VICTORY_SKIP_FILE"] = str(skip_file)
         ffx_dir = resolve_fidelityfx_dir(cfg)
-        if cfg.rx580_fsr != "off" and ((ffx_dir / "amd_fidelityfx_loader_dx12.dll").exists() or (ffx_dir / "amd_fidelityfx_upscaler_dx12.dll").exists()):
-            env["VICTORY_FSR"] = cfg.rx580_fsr
+        if (ffx_dir / "amd_fidelityfx_loader_dx12.dll").exists() or (ffx_dir / "amd_fidelityfx_upscaler_dx12.dll").exists():
             env["VICTORY_FIDELITYFX_DIR"] = str(ffx_dir)
+            if rx_flavor == "legacy_translate" and cfg.rx580_fsr != "off":
+                env["VICTORY_FSR"] = cfg.rx580_fsr
         return env
 
-    # Shared v19-PGO / VIctory-NVIDIA / AconteseNvidia base for NVIDIA RTX and AMD RDNA2+ (RX 6000 / 7000 / 9000)
+    # Shared v20-PGO / VIctory-NVIDIA / AconteseNvidia base for NVIDIA RTX and AMD RDNA2+ (RX 6000 / 7000 / 9000)
     skip_posix = str(DEFAULT_SKIP_FILE).replace("\\", "/")
     is_amd = cfg.engine == "amd_rdna"
     sl_dir = resolve_streamline_dir(cfg)
@@ -641,12 +644,15 @@ def build_victory_env(
     ram_gib = detected_ram_gib if detected_ram_gib > 0.5 else query_system_ram()[1]
     high_end_cpu = cpu_threads >= 16
     high_ram = ram_gib >= 28.0
-    high_end_pc = high_end_cpu and high_ram and vram_tier == "12gb"
+    # Mega VRAM allocations ONLY for 16 GB+ cards (RTX 4080/5070 Ti/5080/5090).
+    # 12 GB cards (RTX 3060/4070/5070) must stay in the 12 GB budget so DLSS MFG 4x-6x never triggers 0x887A0005/6!
+    high_vram_pc = high_end_cpu and high_ram and vram_tier == "12gb" and (detected_vram_gib >= 15.0)
+    high_end_pc = high_vram_pc
 
-    buf_mb = "512" if vram_tier == "6gb" else ("1024" if vram_tier == "8gb" else ("2048" if high_end_pc else "1536"))
-    win_mb = "1024" if vram_tier == "6gb" else ("1536" if vram_tier == "8gb" else ("3072" if high_end_pc else "2048"))
-    bar_mb = "256" if vram_tier == "6gb" else ("512" if vram_tier == "8gb" else ("1024" if high_end_pc else "768"))
-    tex_max = "512" if vram_tier == "6gb" else ("2048" if high_end_pc else "1024")
+    buf_mb = "512" if vram_tier == "6gb" else ("1024" if vram_tier == "8gb" else ("2048" if high_vram_pc else "1536"))
+    win_mb = "1024" if vram_tier == "6gb" else ("1536" if vram_tier == "8gb" else ("3072" if high_vram_pc else "2048"))
+    bar_mb = "256" if vram_tier == "6gb" else ("512" if vram_tier == "8gb" else ("1024" if high_vram_pc else "768"))
+    tex_max = "512" if vram_tier == "6gb" else ("2048" if high_vram_pc else "1024")
     thin_threads = "8" if high_end_cpu else "4"
     wide_threads = "6" if high_end_cpu else "4"
     under_threads = "6" if high_end_cpu else "4"
@@ -665,6 +671,9 @@ def build_victory_env(
 
     if cfg.texture_room_pct in ("70", "80", "86", "90", "92"):
         tex_room = cfg.texture_room_pct
+    elif dlss_fg_on and int(cfg.framegen_mult) >= 3 and not high_vram_pc:
+        # Reserve extra VRAM headroom on 12 GB GPUs (e.g. RTX 5070) running DLSS MFG 3x-6x!
+        tex_room = "76"
     else:
         tex_room = "80" if (dlss_fg_on or fsr_fg_on) else "86"
 
@@ -710,6 +719,8 @@ def build_victory_env(
             "VICTORY_WINDOW_GROW": "0",
             "VICTORY_TEXTURE_MAX": tex_max,
             "VICTORY_TEXTURE_ROOM_PERCENT": tex_room,
+            # Restore 737,855 title descriptor slots on NVIDIA's 1M heap cap — fixes RTX 40/50 0x887A0006 hang (#3016/#3686)
+            "VICTORY_DYNAMIC_SLOTS": "262144",
             "VICTORY_KEEP_FREED": "1" if high_ram else "0",
             "VICTORY_SPARE_SCALE": "0" if high_ram else "1",
             "VICTORY_PROCESS_MEMORY": "0",
@@ -848,7 +859,8 @@ def build_victory_env(
     if cfg.leave_out_mode == "perf" and DEFAULT_SKIP_FILE.exists():
         env["VICTORY_LEAVE_OUT"] = f"@{skip_posix}"
     elif cfg.leave_out_mode in ("perf", "basic"):
-        env["VICTORY_LEAVE_OUT"] = "02384a60fda6f2d0,731a39171b568298"
+        # Includes 4fb416369fc50b6e: prevents RTX 40/50 DXGI_ERROR_DEVICE_HUNG (0x887A0006 / 2289696773) on .02-.05!
+        env["VICTORY_LEAVE_OUT"] = "02384a60fda6f2d0,731a39171b568298,4fb416369fc50b6e"
 
     if has_sl:
         env["VICTORY_STREAMLINE_DIR"] = str(sl_dir)
@@ -867,17 +879,20 @@ def build_victory_env(
     return env
 
 
-_RX580_CLI_CACHE: Dict[str, bool] = {}
+_RX580_CLI_CACHE: Dict[str, str] = {}
 
 
-def _rx580_uses_translate(exe: str) -> bool:
-    """Detects whether the staged RX 580 executable uses `translate --cache` (v0.1.x / rx580-main-fps)
-    or `shaders`/`warm`/`preload` (simo-rx580 v0.2.x)."""
+def _rx580_cli_flavor(exe: str) -> str:
+    """Detects RX 580 executable CLI flavor:
+    - `'full'`: supports `preload` + `shaders` + `warm`
+    - `'simo'`: `OldWolf-rx580-simo.zip` (simo-rx580 v0.2.0) — supports `shaders` + `warm` (NO `preload`, NO `translate --cache`!)
+    - `'legacy_translate'`: older `rx580-main-fps` — supports `translate --cache` (NO `shaders` subcommand)
+    """
     if exe in _RX580_CLI_CACHE:
         return _RX580_CLI_CACHE[exe]
     p = Path(exe)
     if not p.exists():
-        return True
+        return "simo"
     try:
         cf = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.run(
@@ -890,11 +905,18 @@ def _rx580_uses_translate(exe: str) -> bool:
             timeout=5,
         )
         out = (proc.stdout or "") + "\n" + (proc.stderr or "")
-        uses_translate = bool(re.search(r"^\s*translate\b", out, re.M)) and not bool(re.search(r"^\s*preload\b", out, re.M))
-        _RX580_CLI_CACHE[exe] = uses_translate
-        return uses_translate
+        if re.search(r"^\s*preload\b", out, re.M):
+            flavor = "full"
+        elif re.search(r"^\s*shaders\b", out, re.M):
+            flavor = "simo"
+        elif re.search(r"^\s*translate\b", out, re.M):
+            flavor = "legacy_translate"
+        else:
+            flavor = "simo"
+        _RX580_CLI_CACHE[exe] = flavor
+        return flavor
     except Exception:
-        return True
+        return "simo"
 
 
 def build_command(cfg: LauncherConfig, action: str) -> List[str]:
@@ -905,14 +927,25 @@ def build_command(cfg: LauncherConfig, action: str) -> List[str]:
     if action == "play":
         return [exe, "run", game_exe, "--execute", "--console", cfg.console]
 
-    if cfg.engine == "amd_rx580" and _rx580_uses_translate(exe):
-        # victory-rx580 (rx580-main-fps) uses `translate --cache` for shaders and `--pipelines` for GPU PSO library
-        if action == "shaders":
-            return [exe, "translate", "--cache", "--jobs", str(cfg.shader_jobs), cfg.game_dir]
-        if action in ("warm", "preload"):
-            return [exe, "translate", "--cache", "--pipelines", "--jobs", str(cfg.warm_jobs), cfg.game_dir]
-        if action == "clear":
-            return []  # handled cleanly via filesystem delete of rx580 cache dir
+    if cfg.engine == "amd_rx580":
+        flavor = _rx580_cli_flavor(exe)
+        if flavor == "legacy_translate":
+            if action == "shaders":
+                return [exe, "translate", "--cache", "--jobs", str(cfg.shader_jobs), cfg.game_dir]
+            if action in ("warm", "preload"):
+                return [exe, "translate", "--cache", "--pipelines", "--jobs", str(cfg.warm_jobs), cfg.game_dir]
+            if action == "clear":
+                return []
+            raise ValueError(f"Unknown action: {action}")
+        if flavor == "simo":
+            # simo-rx580 v0.2.0 uses `shaders` to pre-translate the full shader cache (prevents black 3D scenes!)
+            if action in ("shaders", "preload"):
+                return [exe, "shaders", cfg.game_dir, "--jobs", str(cfg.shader_jobs)]
+            if action == "warm":
+                return [exe, "warm", "--jobs", str(cfg.warm_jobs)]
+            if action == "clear":
+                return []
+            raise ValueError(f"Unknown action: {action}")
         raise ValueError(f"Unknown action: {action}")
 
     if action == "shaders":
