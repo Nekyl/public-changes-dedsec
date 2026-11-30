@@ -11,7 +11,7 @@
 ## Início Rápido (VIctory Engine Deck)
 
 1. Clone ou baixe este repositório (`git clone https://github.com/luiksksk/public-changes-dedsec.git`).
-2. Abra **`Iniciar-Victory-Deck.cmd`** com dois cliques (baixa e instala **Python 3.12** e **Pillow** automaticamente se faltarem — ignora o atalho vazio da Microsoft Store).
+2. Abra **`Iniciar-Victory-Deck.cmd`** com dois cliques (baixa e instala **Python 3.12** e **Pillow** automaticamente se faltarem — ignora o atalho vazio da Microsoft Store). Na primeira execução ele também cria na **Área de Trabalho** o atalho **`VIctory Engine Deck`**, já com o ícone oficial do emblema do launcher.
 3. Clique em **`DEPENDÊNCIAS`** (ou **`BAIXAR DEPS!`**) no topo do launcher e depois em **`BAIXAR TUDO FALTANDO`** para baixar automaticamente em 1 clique — **sem precisar de Rust nem Visual Studio**:
    - os runtimes pré-compilados oficiais **`victory.exe`** (NVIDIA RTX / AMD RDNA2+) e **`victory-rx580.exe`** (AMD RX 580 sem Mesh Shaders);
    - o **Direct3D 12 Agility SDK (`D3D12Core.dll`)** oficial da Microsoft;
