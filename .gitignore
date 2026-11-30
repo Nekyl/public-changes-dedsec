@@ -5,8 +5,8 @@
 /bin-*/
 /game/
 /teste-manual/
-/cache-seed-*/
-/cache-*/
+/cache-seed-*
+/cache-*
 /stream-cache/
 /perfil/
 *.exe
@@ -37,7 +37,7 @@ launcher-errors.log
 
 # --- Ambiente e segredos ---
 .env
-.env.*
+.env.* 
 *.pem
 *.key
 
