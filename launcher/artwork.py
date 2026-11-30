@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 from typing import Iterable, Optional, Tuple
@@ -17,6 +18,15 @@ FONTS_DIR = Path(r"C:\Windows\Fonts")
 BASE_W = 1080
 BASE_H = 650
 SIDEBAR_W = 236
+VERSION_FILE = Path(__file__).with_name("version.json")
+
+
+def deck_version() -> str:
+    """Single source of truth for the version shown by the launcher artwork."""
+    try:
+        return str(json.loads(VERSION_FILE.read_text(encoding="utf-8")).get("version", "")).strip()
+    except (OSError, ValueError):
+        return ""
 
 
 def load_font(candidates: Iterable[str], size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -106,7 +116,9 @@ def render_deck_backdrop(
     f_brand = load_font(["segoeuib.ttf", "arialbd.ttf"], max(1, S(15)))
     f_sub = load_font(["consolab.ttf", "segoeui.ttf"], max(1, S(10)))
     draw.text((S(64), S(27)), "VICTORY DECK", font=f_brand, fill=(242, 246, 252, 255), anchor="lm")
-    draw.text((S(64), S(45)), "MULTI-GPU · v2.4", font=f_sub, fill=(*accent, 235), anchor="lm")
+    version = deck_version()
+    version_tag = f" · v{version}" if version else ""
+    draw.text((S(64), S(45)), f"MULTI-GPU{version_tag}", font=f_sub, fill=(*accent, 235), anchor="lm")
     draw.line([(S(16), S(68)), (sidebar - S(16), S(68))], fill=(34, 46, 68, 180), width=one_px)
 
     # Hardware Detected card in sidebar

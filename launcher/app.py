@@ -1,6 +1,6 @@
 """VIctory Engine Deck — Custom Multi-GPU Carbon/Obsidian Cockpit Launcher.
 Supports:
-  1. NVIDIA RTX (v19 PGO · Native Mesh Shaders · DLSS 4 Transformer Preset K · HUD F3)
+  1. NVIDIA RTX (v20 PGO · Native Mesh Shaders · DLSS 4 Transformer Preset K · HUD F3)
   2. AMD RDNA2+ (RX 6000 / 7000 / 9000 · Native Mesh Shaders · FidelityFX FSR)
   3. AMD RX 580 / Legacy No-Mesh-Shaders (Polaris GCN / Vega / RDNA1 / GTX 10 · Compute+VS Mesh Emulation)
 Includes dedicated Shader & Pipeline warming buttons and a 40-second automatic Win32 Working Set memory cleaner."""
@@ -341,7 +341,8 @@ class VictoryEngineDeckApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         first_run = not CONFIG_PATH.exists()
-        self.cfg = LauncherConfig.load()
+        self.config_warnings: List[str] = []
+        self.cfg = LauncherConfig.load(report=self.config_warnings.append)
         self.hw = detect_hardware_profile()
         if first_run and "--preview" not in sys.argv:
             self.cfg.set_engine(self.hw.recommended_engine)
@@ -374,6 +375,10 @@ class VictoryEngineDeckApp:
         self._build_ui()
         self._apply_hw(self.hw)
         self._log("Victory Engine Deck pronto · Multi-GPU (NVIDIA + AMD + RX 580) · Trim 40s.")
+        if self.config_warnings:
+            for warning in self.config_warnings:
+                self._log(warning)
+            self.root.after(120, self._show_config_warnings)
         self._refresh_ui()
         threading.Thread(target=self._silent_update_check, daemon=True).start()
         self._pump_ui_queue()
@@ -391,6 +396,16 @@ class VictoryEngineDeckApp:
             self._log(f"Erro na interface: {exc_val}")
         except Exception:
             pass
+
+    def _show_config_warnings(self) -> None:
+        if not self.config_warnings:
+            return
+        messagebox.showwarning(
+            "Configuração inválida",
+            "\n\n".join(self.config_warnings)
+            + "\n\nO arquivo original foi preservado. Abra e salve as configurações para gravar os valores padrão.",
+            parent=self.root,
+        )
 
     def _setup_window(self) -> None:
         self.root.report_callback_exception = self._report_tk_error  # type: ignore[assignment]
@@ -1115,7 +1130,7 @@ class VictoryEngineDeckApp:
         elif u32 in (0x887A0005, 0x887A0006, 0x887A0007):
             cause = (
                 f"Código {rc} (0x{u32:08X} — DXGI_ERROR_DEVICE_REMOVED / GPU perdida no relay).\n\n"
-                "• O launcher v2.4.0 já aplica a correção contra o travamento RTX 40/50 (shader 4fb416369fc50b6e + VICTORY_DYNAMIC_SLOTS=262144).\n"
+                f"• O launcher v{LocalVersion.load().version} já aplica a correção contra o travamento RTX 40/50 (shader 4fb416369fc50b6e + VICTORY_DYNAMIC_SLOTS=262144).\n"
                 "• Se o erro voltar durante gameplay (especialmente com DLSS MFG 4x–6x em placa de 12 GB como RTX 5070):\n"
                 "  1) Em CONFIGURAÇÕES → Aba 4 (MOTOR), mude 'Relay (Velocidade)' de 2 para 1.\n"
                 "  2) Em CONFIGURAÇÕES → Aba 1 (IMAGEM), teste DLSS FG 2x ou 3x (ou 'VRAM para Texturas' em 70%)."
@@ -2016,7 +2031,7 @@ class VictoryEngineDeckApp:
         # Optional GitHub Token (for private repos before turning public)
         tok_row = tk.Frame(outer, bg=C_MODAL)
         tok_row.pack(fill="x", pady=(10, 6))
-        tk.Label(tok_row, text="Token GitHub (opcional, só se o repo estiver privado):", bg=C_MODAL, fg=C_MUTED, font=("Segoe UI", 8)).pack(side="left")
+        tk.Label(tok_row, text="Token GitHub (opcional; use VICTORY_GITHUB_TOKEN para persistir):", bg=C_MODAL, fg=C_MUTED, font=("Segoe UI", 8)).pack(side="left")
         tok_var = tk.StringVar(value=self.cfg.github_token)
         tk.Entry(tok_row, textvariable=tok_var, show="*", width=26, bg="#162033", fg=C_TEXT, insertbackground=C_TEXT, relief="flat", font=("Consolas", 8)).pack(side="right")
 
