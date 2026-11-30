@@ -1,6 +1,10 @@
-# VIctory Engine Deck · Multi-GPU (NVIDIA RTX, AMD RDNA2+ e AMD RX 580)
+# VIctory Engine Deck · Multi-GPU (NVIDIA RTX v20 PGO, AMD RDNA2+ e AMD RX 580)
 
-> **Novo em v2.2:** Painel simples em **4 abas** (`1. IMAGEM`, `2. TELA E CONTROLES`, `3. LUZ E EFEITOS`, `4. MOTOR`) inspirado no `AconteseNvidia` com otimizações de **P-Cores (`FAST_CORES`)**, **thread de envio (`LAND_ASIDE` / `PRELUDE_AHEAD` / `FAULT_UNLOCKED` / `COPY_BESIDE`)**, **DLSS Multi-FG 2x–6x**, **modo anti-travamento para AMD RX 580 8 GB** (listas oficiais `skip_*` de RT/killfx + `THIN=1` + patches de LOD/sombras + overflow L0), suporte a **motor `.exe` customizado**, **Atualizador pelo GitHub** e **Gerenciador de Dependências em 1 clique**.
+> **Novo em v2.3 (`v20 PGO TURBO` — Rumo a 20 FPS NVIDIA):** Atualização completa do motor NVIDIA para a base **`VIctory-NVIDIA v2026.11.29.05`** (`41adb55`) + **8 PRs de CPU hotpath** (`#3476` `SWEEP_ASIDE`/`BURY_ASIDE`/`QUEUE_POST`, `#3480`, `#2605`, `#3105` AVX2 `watch`, `#3108`, `#3109`, `#3395`, `#3500` eliminando engasgos de 55 ms) + **7 commits Wave32 DXIL NVIDIA (`#3501`)** + **6 commits `VICTORY_THIN` (`#3502`)** + **controles in-memory da engine RAGE 9 (`VIctory-Hydra`)** (`Sombras 1024px`, `Volumetria 128px`, `LOD Scale`, `Small Cull` e `Vehicle LOD`) + **PGO LLVM `x86-64-v3`**.
+>
+> **Medido na RTX 3060 12 GB + Ryzen 5 5600GT (6 núcleos, 1080p DLSS 4 Preset K, FrameGen OFF, HUD F3 ON):**
+> - **Prisão:** subiu de `14,74` (`v19 PGO`) para **`17,88 FPS` (`Perf K`, `MAX 20`)** e **`18,94 FPS` `final12` / `19,4 NATIVE` (`MAX 21` em `Ultra K`, `+28,5%`, `1% low 16`, `51,5 ms/quadro`)** com iluminação e cabelo intactos (`mean=62,7 / p50=39`).
+> - **Mundo aberto (Leonida Keys, `~6.000 draws`):** subiu de `12,77` (`v19 PGO`) para **`15,05 FPS` `final12` / `16,6 NATIVE` (`Perf K`, `+17,9%`)** e **`15,09` média / `17,0 pico` (`Ultra K`, `+21,5%`)**, com `preparing` reduzido de `56,95 → 44,5 ms` (`-21,9%`) e `recording_cpu` reduzido em `-49 ms`. Em CPUs de 8+ núcleos / RTX 40–50 supera **20–35+ FPS nativos** (e **30–38 FPS** na RTX 3060 / **60–120+ FPS** em RTX 40–50 com FrameGen opcional).
 >
 > Nenhum arquivo proprietário do jogo ou DLL de terceiros é hospedado neste repositório — o jogo vem da sua instalação local e os SDKs oficiais (Microsoft Direct3D 12 Agility SDK 1.620.2, NVIDIA Streamline/DLSS e AMD FidelityFX SDK v2.4.0) são baixados diretamente das fontes oficiais pelo botão **DEPENDÊNCIAS**.
 
@@ -12,24 +16,24 @@
    - os runtimes pré-compilados oficiais **`victory.exe`** (NVIDIA RTX / AMD RDNA2+) e **`victory-rx580.exe`** (AMD RX 580 sem Mesh Shaders);
    - o **Direct3D 12 Agility SDK (`D3D12Core.dll`)** oficial da Microsoft;
    - **NVIDIA Streamline + DLSS 4** (para placas RTX) e **AMD FidelityFX SDK v2.4.0** (`FSR` + `FSR 3 Frame Gen 2x` para AMD e NVIDIA).
-   *(Opcional: quem quiser compilar a variante `v19` com o patch HUD F3 colorido direto do código-fonte ainda pode usar [`ferramentas/compilar-v19-e-rx580.ps1`](ferramentas/compilar-v19-e-rx580.ps1).)*
-4. Clique em **`CONFIGURAR`**, aponte para a pasta do seu jogo (`game_scarlett_master.exe`), escolha o motor da sua placa e clique em **`JOGAR AGORA`**.
+   *(Opcional: quem quiser compilar o motor **`v20`** completo com todos os PRs de CPU, Wave32 DXIL, Hydra RAGE 9 e HUD F3 colorido direto do código-fonte pode rodar [`ferramentas/compilar-v19-e-rx580.ps1`](ferramentas/compilar-v19-e-rx580.ps1) `-Alvo v20`.)*
+4. Clique em **`ALTERAR`**, aponte para a pasta do seu jogo (`game_scarlett_master.exe`), escolha o motor da sua placa, rode **`PRÉ-COMPILAR TUDO`** na primeira vez e clique em **`INICIAR JOGO`**.
 
 ### Recursos Principais do Launcher (`launcher/`)
 
 | Recurso | Descrição |
 | --- | --- |
-| **Multi-GPU (3 Motores)** | **NVIDIA RTX (`v19 PGO` + `FAST_CORES` + DLSS 2x–6x)**, **AMD RDNA2+** (`Wave64` nativo) e **AMD RX 580 / Sem Mesh Shaders** (`bymsec/victory-rx580`, `THIN=1`, listas `skip_*` anti-travamento, overflow 8 GB e patches de LOD/sombras). |
-| **Configurações em 4 Abas** | Menu organizado em **Imagem**, **Tela e Controles**, **Luz e Efeitos** e **Motor** (P-Cores, Placed Order, Thread de Envio, Relay, Card Steps, Soft Views, `D3D12_BACKGROUND=0`, Ambient/Névoa/Água e troca opcional de `.exe` do motor). |
-| **HUD F3 Colorido (`v19`)** | Patch [`patches/VIctory-NVIDIA-v2026.11.29.01-rtx3060-v19.patch`](patches/VIctory-NVIDIA-v2026.11.29.01-rtx3060-v19.patch) adiciona HUD estilo telemetria com gráfico de frametime, 1% low, GPU %, VRAM (local/budget/cap/shared), barras individuais por núcleo de CPU, RAM, aviso automático `COMPILING SHADERS: N LEFT`, `CardCpu::Lazy` e leitura NVMe `OVERLAPPED`. |
+| **Multi-GPU (3 Motores)** | **NVIDIA RTX (`v20 PGO` + Wave32 DXIL + Hydra RAGE 9 + `SWEEP/BURY/QUEUE` + DLSS 2x–6x)**, **AMD RDNA2+** (`Wave64` nativo) e **AMD RX 580 / Sem Mesh Shaders** (`bymsec/victory-rx580`, `THIN=1`, listas `skip_*` anti-travamento, overflow 8 GB e patches de LOD/sombras). |
+| **Configurações em 4 Abas** | Menu organizado em **Imagem**, **Tela e Controles**, **Luz e Efeitos (inclui Hydra RAGE 9: Sombras, Volumetria, LOD, Small Cull)** e **Motor** (P-Cores, Placed Order, Pacote Turbo `v20`, Relay, Card Steps, Soft Views, `RO_BAR` ReBAR PCIe 4/5 e troca opcional de `.exe`). |
+| **Patch `v20` Completo** | [`patches/VIctory-NVIDIA-v2026.11.29.05-rtx3060-v20.patch`](patches/VIctory-NVIDIA-v2026.11.29.05-rtx3060-v20.patch) sobre `VIctory-NVIDIA v2026.11.29.05` (`41adb55`): 8 PRs de CPU hotpath (`#3476/#3480/#2605/#3105/#3108/#3109/#3395/#3500`), Wave32 DXIL (`#3501`), `VICTORY_THIN` (`#3502`), Hydra RAGE 9, HUD F3 colorido, `CardCpu::Lazy` e leitura NVMe `OVERLAPPED`. |
 | **Aquecimento de Cache** | Botões dedicados **`AQUECER SHADERS`**, **`AQUECER PIPELINES`** e **`PRÉ-COMPILAR TUDO`** com barra de progresso em tempo real, aviso contra cache frio (1–2 FPS) e caches isolados por arquitetura. |
 | **Limpeza de RAM (40s)** | Aplica `EmptyWorkingSet` no processo do jogo sob pressão de RAM (`>= 78%` ou `< 5 GiB` livres) para conter vazamento sem causar stutter em PCs com 32 GB+ RAM. |
 | **Atualizador pelo GitHub** | Botão **`ATUALIZAÇÕES`** verifica novos commits no repositório `luiksksk/public-changes-dedsec` automaticamente ao abrir e aplica a atualização em 1 clique (via `git pull --ff-only` ou ZIP oficial do GitHub com backup automático, preservando suas configurações, saves e caches). |
-| **Gerenciador de Dependências** | Botão **`DEPENDÊNCIAS`** verifica e instala pacotes Python, Microsoft Agility SDK, NVIDIA DLSS, AMD FidelityFX SDK v2.4.0 e dispara a compilação local dos binários. |
+| **Gerenciador de Dependências** | Botão **`DEPENDÊNCIAS`** verifica e instala pacotes Python, Microsoft Agility SDK 1.620.2, NVIDIA DLSS, AMD FidelityFX SDK v2.4.0 e os runtimes oficiais. |
 
 ### Prévia da Interface
 
-| NVIDIA RTX (`v19 PGO`) | AMD RX 580 (`Sem Mesh Shaders`) |
+| NVIDIA RTX (`v20 PGO TURBO`) | AMD RX 580 (`Sem Mesh Shaders`) |
 | --- | --- |
 | ![Deck NVIDIA](launcher/preview/deck-nvidia.png) | ![Deck RX 580](launcher/preview/deck-rx580.png) |
 
@@ -39,10 +43,10 @@
 
 ### Compilação Manual dos Runtimes (Opcional)
 
-Se preferir compilar pelo terminal em vez de clicar em **DEPENDÊNCIAS** dentro do app:
+Se preferir compilar o motor **`v20`** localmente pelo terminal (requer Git, Rustup e Visual Studio C++ Build Tools):
 
 ```powershell
-# Compila victory.exe (v19 RTX/RDNA2+) e victory-rx580.exe (AMD RX 580 sem Mesh Shaders)
+# Compila victory.exe (v20 RTX/RDNA2+ com patch completo) e victory-rx580.exe (AMD RX 580 sem Mesh Shaders)
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\ferramentas\compilar-v19-e-rx580.ps1 -Alvo ambos
 ```
 

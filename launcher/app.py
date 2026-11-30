@@ -600,7 +600,14 @@ class VictoryEngineDeckApp:
                 fg = "FSR FG 2x"
             else:
                 fg = "Sem FG"
-            summary = f"{self.cfg.console.upper()} · DLSS {dlss_short} {self.cfg.dlss_preset.upper()} · HUD F3 {'ON' if self.cfg.hud_panel else 'OFF'} · {fg}"
+            hydra_on = (
+                self.cfg.rage_low_shadows != "off"
+                or self.cfg.rage_low_volumetric
+                or self.cfg.rage_lod_scale != "off"
+                or self.cfg.rage_small_cull != "off"
+            )
+            hydra_tag = " · Hydra RAGE 9" if hydra_on else ""
+            summary = f"{self.cfg.console.upper()} · DLSS {dlss_short} {self.cfg.dlss_preset.upper()}{hydra_tag} · {fg}"
         elif eng == "amd_rdna":
             safe = "720p 8GB Seguro" if self.cfg.amd_vram_safe else "1080p Padrão"
             fg = "Sem FG" if self.cfg.framegen == "off" else "FSR FG 2x"
@@ -1185,9 +1192,9 @@ class VictoryEngineDeckApp:
         win.title(f"Configurações · {meta['name']}")
         win.configure(bg=C_MODAL)
         win.resizable(False, False)
-        mw, mh = 710, 675
+        mw, mh = 720, 710
         px = self.root.winfo_x() + (WIN_W - mw) // 2
-        py = max(12, self.root.winfo_y() + (WIN_H - mh) // 2)
+        py = max(8, self.root.winfo_y() + (WIN_H - mh) // 2)
         win.geometry(f"{mw}x{mh}+{max(0, px)}+{py}")
         win.transient(self.root)
         win.grab_set()
@@ -1237,6 +1244,17 @@ class VictoryEngineDeckApp:
         tex_room_lbl = {"auto": "Automático", "70": "70%", "80": "80%", "86": "86%", "90": "90%", "92": "92%"}
         leave_lbl = {"perf": "Máximo FPS (RT morto + Calor)", "basic": "Básico (Calor + Desfrag)", "off": "Rodar tudo (mais lento)"}
         port_lbl = {"auto": "Automático", "on": "Ligado (1)", "off": "Desligado (0)"}
+        shadow_lbl = {"2": "1024px (Máx FPS)", "1": "1280px (Leve)", "off": "Original"}
+        cull_lbl = {"4.5": "Agressivo (4.5 · +FPS)", "2.0": "Moderado (2.0)", "off": "Original"}
+
+        def _lod_to_label(lod: str, veh: str) -> str:
+            if lod == "0.25":
+                return "Turbo (0.25 + Carros)"
+            if lod == "0.35":
+                return "Equilibrado (0.35)"
+            if lod == "0.5":
+                return "Leve (0.50)"
+            return "Original" if veh == "off" else "Leve (0.50)"
 
         def _fg_to_label(fg: str, mult: int) -> str:
             if fg == "fsr":
@@ -1270,7 +1288,11 @@ class VictoryEngineDeckApp:
             "ime_english": tk.StringVar(value="Ligado" if self.cfg.ime_english else "Desligado"),
             "mem_interval": tk.StringVar(value=f"{self.cfg.mem_clean_interval_s}s" if self.cfg.mem_clean_enabled else "Desligada"),
             "warm_jobs": tk.StringVar(value=str(self.cfg.warm_jobs)),
-            # Lighting & effects
+            # Lighting & effects + Hydra RAGE 9 quality controls (v20)
+            "rage_low_shadows": tk.StringVar(value=shadow_lbl.get(self.cfg.rage_low_shadows, "1024px (Máx FPS)")),
+            "rage_low_volumetric": tk.StringVar(value="128px Leve (+FPS)" if self.cfg.rage_low_volumetric else "Original"),
+            "rage_lod_combo": tk.StringVar(value=_lod_to_label(self.cfg.rage_lod_scale, self.cfg.rage_vehicle_lod)),
+            "rage_small_cull": tk.StringVar(value=cull_lbl.get(self.cfg.rage_small_cull, "Agressivo (4.5 · +FPS)")),
             "ambient": tk.StringVar(value="Desligada" if self.cfg.ambient == "off" else self.cfg.ambient),
             "ambient_specular": tk.StringVar(value="Ligado" if self.cfg.ambient_specular else "Desligado"),
             "ambient_air": tk.StringVar(value="Sem limite" if self.cfg.ambient_air == "off" else self.cfg.ambient_air),
@@ -1289,6 +1311,7 @@ class VictoryEngineDeckApp:
             "soft_views": tk.StringVar(value="Ligado" if self.cfg.soft_views else "Desligado"),
             "d3d12_background": tk.StringVar(value="Ligada" if self.cfg.d3d12_background else "Desligada"),
             "port_constants_mode": tk.StringVar(value=port_lbl.get(self.cfg.port_constants_mode, "Automático")),
+            "ro_bar_rebar": tk.StringVar(value="Ligado (RTX 40/50)" if self.cfg.ro_bar_rebar else "Desligado (RTX 20/30)"),
             # AMD RDNA2+ & RX 580
             "amd_vram_safe": tk.StringVar(value="Ligado (8GB)" if self.cfg.amd_vram_safe else "Desligado (12GB+)"),
             "rx580_fsr": tk.StringVar(value=self.cfg.rx580_fsr),
@@ -1346,6 +1369,10 @@ class VictoryEngineDeckApp:
         ]
 
         tab_light = [
+            ("Sombras RAGE 9 (Hydra)", "Reduz atlas de sombra na engine (+FPS, visual limpo na v20).", "rage_low_shadows", ["1024px (Máx FPS)", "1280px (Leve)", "Original"]),
+            ("Nuvens / Névoa RAGE 9", "Reduz malha volumétrica para 128px na engine (+FPS e -VRAM).", "rage_low_volumetric", ["128px Leve (+FPS)", "Original"]),
+            ("Escala LOD + Veículos", "Ajusta LOD de cenário e carros na engine (+15–22% FPS na v20).", "rage_lod_combo", ["Turbo (0.25 + Carros)", "Equilibrado (0.35)", "Leve (0.50)", "Original"]),
+            ("Descarte de Objetos (Cull)", "Oculta micro-objetos distantes sem afetar o cenário principal.", "rage_small_cull", ["Agressivo (4.5 · +FPS)", "Moderado (2.0)", "Original"]),
             ("Estimativa de Luz (Ambient)", "Iluminação indireta sem o ray tracing pesado do jogo.", "ambient", ["0.8", "1.0", "0.6", "0.5", "Desligada"]),
             ("Estimativa de Reflexos", "Reflexos aproximados (pode alterar cores em alguns carros).", "ambient_specular", ["Desligado", "Ligado"]),
             ("Limite da Névoa (Air)", "Controla a intensidade máxima da névoa atmosférica.", "ambient_air", ["1.5", "1.0", "2.0", "Sem limite"]),
@@ -1358,7 +1385,7 @@ class VictoryEngineDeckApp:
         tab_engine = [
             ("Núcleos Rápidos (P-Cores)", "FAST_CORES=1 evita que o jogo rode nos E-cores lentos (i5/i7/i9).", "fast_cores", ["Ligado", "Desligado"]),
             ("Ordem Otimizada (Placed)", "PLACED_ORDER=1 melhora o ordenamento de recursos na GPU.", "placed_order", ["Ligado", "Desligado"]),
-            ("Pacote Thread de Envio", "LAND_ASIDE + PRELUDE_AHEAD + COPY_BESIDE + FAULT_UNLOCKED.", "send_turbo_pack", ["Ligado", "Desligado"]),
+            ("Pacote Turbo v20 (CPU)", "SWEEP_ASIDE + BURY_ASIDE + QUEUE_POST + LAND_ASIDE + COPY_BESIDE.", "send_turbo_pack", ["Ligado", "Desligado"]),
             ("Relay (Velocidade)", "2 = máximo paralelismo de cópia/envio; 1 = mais conservador.", "relay_stage", ["2", "1", "0"]),
             ("Passos na Placa (Card Steps)", "2 = modo rápido na GPU; 0 = fallback se houver esticamento.", "card_steps_stage", ["2", "1", "0"]),
             ("Lote de Indiretos", "Agrupa clamps indiretos reduzindo chamadas de CPU.", "indirect_batch_stage", ["2", "1", "0"]),
@@ -1366,6 +1393,7 @@ class VictoryEngineDeckApp:
             ("Views Leves (Soft Views)", "Views leves evitam travadas nos cortes de câmera.", "soft_views", ["Ligado", "Desligado"]),
             ("Compilação D3D12 em 2º Plano", "Desligada (0) evita engasgos durante gameplay.", "d3d12_background", ["Desligada", "Ligada"]),
             ("Constantes no Lugar", "Automático: 0 em RTX Ampere, 1 em AMD RDNA.", "port_constants_mode", ["Automático", "Ligado (1)", "Desligado (0)"]),
+            ("ReBAR RO (PCIe 4/5)", "VICTORY_RO_BAR=1 para RTX 40/50 com ReBAR; desligado em RTX 20/30.", "ro_bar_rebar", ["Desligado (RTX 20/30)", "Ligado (RTX 40/50)"]),
         ]
 
         # Tab bar + pinned footer + flexible tab content host
@@ -1487,6 +1515,10 @@ class VictoryEngineDeckApp:
             v["ime_english"].set("Desligado")
             v["mem_interval"].set("40s")
             v["warm_jobs"].set("4")
+            v["rage_low_shadows"].set(shadow_lbl[fresh.rage_low_shadows])
+            v["rage_low_volumetric"].set("128px Leve (+FPS)" if fresh.rage_low_volumetric else "Original")
+            v["rage_lod_combo"].set(_lod_to_label(fresh.rage_lod_scale, fresh.rage_vehicle_lod))
+            v["rage_small_cull"].set(cull_lbl[fresh.rage_small_cull])
             v["ambient"].set(fresh.ambient)
             v["ambient_specular"].set("Desligado")
             v["ambient_air"].set(fresh.ambient_air)
@@ -1504,6 +1536,7 @@ class VictoryEngineDeckApp:
             v["soft_views"].set("Ligado")
             v["d3d12_background"].set("Desligada")
             v["port_constants_mode"].set("Automático")
+            v["ro_bar_rebar"].set("Desligado (RTX 20/30)")
             v["amd_vram_safe"].set("Desligado (12GB+)")
             v["rx580_fsr"].set(fresh.rx580_fsr)
             v["rx580_output"].set(fresh.rx580_output)
@@ -1534,6 +1567,8 @@ class VictoryEngineDeckApp:
             tex_rev = {val: k for k, val in tex_room_lbl.items()}
             leave_rev = {val: k for k, val in leave_lbl.items()}
             port_rev = {val: k for k, val in port_lbl.items()}
+            shadow_rev = {val: k for k, val in shadow_lbl.items()}
+            cull_rev = {val: k for k, val in cull_lbl.items()}
 
             self.cfg.dlss_mode = v["dlss_mode"].get()
             self.cfg.dlss_preset = v["dlss_preset"].get()
@@ -1563,6 +1598,23 @@ class VictoryEngineDeckApp:
             self.cfg.mouse_capture = v["mouse_capture"].get() == "Ligado"
             self.cfg.ime_english = v["ime_english"].get() == "Ligado"
 
+            self.cfg.rage_low_shadows = shadow_rev.get(v["rage_low_shadows"].get(), "2")
+            self.cfg.rage_low_volumetric = v["rage_low_volumetric"].get().startswith("128px")
+            lod_choice = v["rage_lod_combo"].get()
+            if lod_choice.startswith("Turbo"):
+                self.cfg.rage_lod_scale = "0.25"
+                self.cfg.rage_vehicle_lod = "2.0"
+            elif lod_choice.startswith("Equilibrado"):
+                self.cfg.rage_lod_scale = "0.35"
+                self.cfg.rage_vehicle_lod = "1.0"
+            elif lod_choice.startswith("Leve"):
+                self.cfg.rage_lod_scale = "0.5"
+                self.cfg.rage_vehicle_lod = "1.0"
+            else:
+                self.cfg.rage_lod_scale = "off"
+                self.cfg.rage_vehicle_lod = "off"
+            self.cfg.rage_small_cull = cull_rev.get(v["rage_small_cull"].get(), "4.5")
+
             amb_val = v["ambient"].get()
             self.cfg.ambient = "off" if amb_val == "Desligada" else amb_val
             self.cfg.ambient_specular = v["ambient_specular"].get() == "Ligado"
@@ -1583,6 +1635,7 @@ class VictoryEngineDeckApp:
             self.cfg.soft_views = v["soft_views"].get() == "Ligado"
             self.cfg.d3d12_background = v["d3d12_background"].get() == "Ligada"
             self.cfg.port_constants_mode = port_rev.get(v["port_constants_mode"].get(), "auto")
+            self.cfg.ro_bar_rebar = v["ro_bar_rebar"].get().startswith("Ligado")
 
             self.cfg.amd_vram_safe = v["amd_vram_safe"].get().startswith("Ligado")
             self.cfg.rx580_fsr = v["rx580_fsr"].get()
@@ -2066,6 +2119,13 @@ def main() -> None:
         def step4b() -> None:
             if app.settings_win is not None:
                 _capture_window_png(app.settings_win, out_dir / "deck-config-motor.png")
+                app.settings_win.destroy()
+            app.open_settings(initial_tab="light")
+            root.after(250, step4c)
+
+        def step4c() -> None:
+            if app.settings_win is not None:
+                _capture_window_png(app.settings_win, out_dir / "deck-config-luz.png")
                 app.settings_win.destroy()
             app.open_updates()
             root.after(250, step5)

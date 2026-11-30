@@ -251,6 +251,47 @@ class EngineDeckTests(unittest.TestCase):
             self.assertEqual(repaired.game_dir, str(fake_game_dir))
             self.assertNotEqual(Path(repaired.amd_rdna_exe).name.lower(), "game_scarlett_master.exe")
 
+    def test_v20_switches_hydra_rage9_and_presets(self) -> None:
+        # Default NVIDIA v20 preset enables v20 CPU hotpath switches + Hydra RAGE 9 controls
+        nv = LauncherConfig(engine="nvidia")
+        env = build_victory_env(nv, base_env={})
+        for k in (
+            "VICTORY_SWEEP_ASIDE",
+            "VICTORY_QUEUE_POST",
+            "VICTORY_BURY_ASIDE",
+            "VICTORY_FENCE_NARROW",
+            "VICTORY_LIST_BELOW_SUBMIT",
+            "VICTORY_FAST_CORES",
+            "VICTORY_PLACED_ORDER",
+            "VICTORY_FAULT_UNLOCKED",
+            "VICTORY_COPY_BESIDE",
+            "VICTORY_STORE_BESIDE",
+        ):
+            self.assertEqual(env.get(k), "1", f"{k} must be 1 in v20")
+        self.assertEqual(env.get("VICTORY_RO_BAR"), "0")
+        self.assertEqual(env.get("VICTORY_LOW_SHADOWS"), "2")
+        self.assertEqual(env.get("VICTORY_LOW_VOLUMETRIC"), "1")
+        self.assertEqual(env.get("VICTORY_LOD_SCALE"), "0.25")
+        self.assertEqual(env.get("VICTORY_SMALL_CULL"), "4.5")
+        self.assertEqual(env.get("VICTORY_VEHICLE_LOD_BIAS"), "2.0")
+
+        # v20 20 FPS TURBO preset sets DLSS UltraPerformance K + Hydra ON
+        nv.apply_preset("maxfps")
+        env_turbo = build_victory_env(nv, base_env={})
+        self.assertEqual(env_turbo.get("VICTORY_DLSS_MODE"), "ultraperformance")
+        self.assertEqual(env_turbo.get("VICTORY_LOW_SHADOWS"), "2")
+
+        # v20 ORIGINAL preset disables all Hydra RAGE 9 overrides cleanly
+        nv.apply_preset("qualidade")
+        nv.ro_bar_rebar = True
+        env_orig = build_victory_env(nv, base_env={})
+        self.assertNotIn("VICTORY_LOW_SHADOWS", env_orig)
+        self.assertNotIn("VICTORY_LOW_VOLUMETRIC", env_orig)
+        self.assertNotIn("VICTORY_LOD_SCALE", env_orig)
+        self.assertNotIn("VICTORY_SMALL_CULL", env_orig)
+        self.assertNotIn("VICTORY_VEHICLE_LOD_BIAS", env_orig)
+        self.assertEqual(env_orig.get("VICTORY_RO_BAR"), "1")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

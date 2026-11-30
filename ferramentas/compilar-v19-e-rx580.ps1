@@ -1,12 +1,13 @@
 <#
 .SYNOPSIS
 Compila localmente os runtimes open-source do VIctory Engine Deck:
-  - v19: trustno1-coder/VIctory-NVIDIA (commit 829188e) + patch RTX 3060 v19 (HUD F3 colorido, CardCpu::Lazy, auto-trim 40s, NVMe OVERLAPPED)
+  - v20 (alias v19): trustno1-coder/VIctory-NVIDIA (v2026.11.29.05, commit 41adb55) + patch RTX 3060 v20
+    (8 PRs CPU hotpath + Wave32 DXIL + VICTORY_THIN + Hydra RAGE 9 + HUD F3 colorido + CardCpu::Lazy + NVMe OVERLAPPED)
   - rx580: bymsec/victory-rx580 (branch rx580-main-fps, Compute+VS Mesh Emulation + Wave64 sem Mesh Shaders)
 Requer: Git, Rust (rustup) e Visual Studio Build Tools (C++). Nenhum arquivo do jogo e incluido.
 #>
 param(
-    [ValidateSet('v19', 'rx580', 'ambos')]
+    [ValidateSet('v20', 'v19', 'rx580', 'ambos')]
     [string]$Alvo = 'ambos',
     [string]$CpuTarget = 'x86-64-v3'
 )
@@ -30,9 +31,9 @@ function Run-Checked([string]$Exe, [string[]]$ArgList, [string]$Label) {
     if ($LASTEXITCODE -ne 0) { throw "Falha em $Label (codigo $LASTEXITCODE)." }
 }
 
-function Build-V19 {
+function Build-V20 {
     $src = Join-Path $workRoot 'VIctory-NVIDIA'
-    $patch = Join-Path $repoRoot 'patches\VIctory-NVIDIA-v2026.11.29.01-rtx3060-v19.patch'
+    $patch = Join-Path $repoRoot 'patches\VIctory-NVIDIA-v2026.11.29.05-rtx3060-v20.patch'
     if (-not (Test-Path $patch)) { throw "Patch nao encontrado: $patch" }
 
     if (-not (Test-Path (Join-Path $src '.git'))) {
@@ -42,15 +43,15 @@ function Build-V19 {
     Push-Location $src
     try {
         Run-Checked 'git' @('fetch', 'origin', '--tags') 'git fetch VIctory-NVIDIA'
-        Run-Checked 'git' @('reset', '--hard', '829188e') 'git reset 829188e'
+        Run-Checked 'git' @('reset', '--hard', '41adb55') 'git reset 41adb55 (v2026.11.29.05)'
         Run-Checked 'git' @('clean', '-fd') 'git clean'
-        Run-Checked 'git' @('apply', '--whitespace=nowarn', $patch) 'git apply patch v19'
+        Run-Checked 'git' @('apply', '--whitespace=nowarn', $patch) 'git apply patch v20'
         $env:RUSTFLAGS = "-C target-cpu=$CpuTarget"
-        Write-Host 'Compilando victory.exe (v19 turbo ThinLTO)...'
-        Run-Checked 'cargo' @('build', '--profile', 'turbo', '--bin', 'victory') 'cargo build v19'
-        $dstDir = Join-Path $repoRoot 'bin-v19-pgo'
+        Write-Host 'Compilando victory.exe (v20 turbo ThinLTO + Wave32 DXIL + Hydra RAGE 9)...'
+        Run-Checked 'cargo' @('build', '--locked', '--profile', 'turbo', '--target', 'x86_64-pc-windows-msvc', '--bin', 'victory') 'cargo build v20'
+        $dstDir = Join-Path $repoRoot 'bin-v20-pgo'
         New-Item -ItemType Directory -Force $dstDir | Out-Null
-        Copy-Item -Force (Join-Path $src 'target\turbo\victory.exe') (Join-Path $dstDir 'victory.exe')
+        Copy-Item -Force (Join-Path $src 'target\x86_64-pc-windows-msvc\turbo\victory.exe') (Join-Path $dstDir 'victory.exe')
         Write-Host "Pronto: $dstDir\victory.exe"
     } finally {
         Pop-Location
@@ -82,6 +83,6 @@ function Build-Rx580 {
     }
 }
 
-if ($Alvo -in @('v19', 'ambos')) { Build-V19 }
+if ($Alvo -in @('v20', 'v19', 'ambos')) { Build-V20 }
 if ($Alvo -in @('rx580', 'ambos')) { Build-Rx580 }
 Write-Host 'Compilacao finalizada! Use o botao DEPENDENCIAS no launcher para baixar D3D12Core.dll, DLSS e AMD FidelityFX.'

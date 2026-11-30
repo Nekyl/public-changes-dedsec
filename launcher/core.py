@@ -21,7 +21,7 @@ APP_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_APPDATA = Path(os.environ.get("LOCALAPPDATA", str(APP_ROOT)))
 DECK_USER_HOME = LOCAL_APPDATA / "VictoryEngineDeck"
 _LEGACY_LAB = Path(r"D:\VIctory-RTX3060-Lab\cold-project-vi-v0.3.11")
-LAB_DIR = APP_ROOT if ((APP_ROOT / "bin-v19-pgo").exists() or not _LEGACY_LAB.exists()) else _LEGACY_LAB
+LAB_DIR = APP_ROOT if ((APP_ROOT / "bin-v20-pgo").exists() or (APP_ROOT / "bin-v19-pgo").exists() or not _LEGACY_LAB.exists()) else _LEGACY_LAB
 
 
 def _first_existing(*candidates: Path, fallback: Path) -> Path:
@@ -63,9 +63,11 @@ DEFAULT_GAME_DIR = _first_existing(
     fallback=Path(r"C:\Games\GTA6"),
 )
 DEFAULT_NVIDIA_EXE = _first_existing(
+    APP_ROOT / "bin-v20-pgo" / "victory.exe",
+    LAB_DIR / "bin-v20-pgo" / "victory.exe",
     APP_ROOT / "bin-v19-pgo" / "victory.exe",
     LAB_DIR / "bin-v19-pgo" / "victory.exe",
-    fallback=APP_ROOT / "bin-v19-pgo" / "victory.exe",
+    fallback=APP_ROOT / "bin-v20-pgo" / "victory.exe",
 )
 DEFAULT_RX580_EXE = _first_existing(
     APP_ROOT / "bin-amd-rx580" / "victory-rx580.exe",
@@ -89,9 +91,11 @@ DEFAULT_DATA_DIR = _first_existing(
     fallback=DECK_USER_HOME / "perfil",
 )
 DEFAULT_CACHE_DIR = _first_existing(
+    APP_ROOT / "teste-manual" / "cache-v20-wave32",
+    LAB_DIR / "teste-manual" / "cache-v20-wave32",
     APP_ROOT / "teste-manual" / "cache-v19",
     LAB_DIR / "teste-manual" / "cache-v19",
-    fallback=DECK_USER_HOME / "cache-v19",
+    fallback=DECK_USER_HOME / "cache-v20-wave32",
 )
 DEFAULT_AMD_CACHE_DIR = _first_existing(
     APP_ROOT / "teste-manual" / "cache-amd-rdna",
@@ -171,9 +175,9 @@ RX580_DEFAULT_SKIP_GROUPS: Tuple[str, ...] = ("bvhskin", "sptrace", "sprays", "s
 ENGINE_META: Dict[str, Dict[str, object]] = {
     "nvidia": {
         "name": "NVIDIA RTX",
-        "short": "v19 PGO · DLSS 4 K",
-        "header": "NVIDIA RTX — v19 PGO",
-        "tech": "MESH NATIVO · DLSS 4 PRESET K",
+        "short": "v20 PGO · DLSS 4 K",
+        "header": "NVIDIA RTX — v20 PGO TURBO",
+        "tech": "WAVE32 DXIL · HYDRA RAGE 9 · DLSS 4 K",
         "accent": (16, 217, 142),
         "accent2": (56, 189, 248),
         "hex": "#10D98E",
@@ -204,31 +208,46 @@ ENGINE_META: Dict[str, Dict[str, object]] = {
 ENGINE_PRESETS: Dict[str, Dict[str, Dict[str, object]]] = {
     "nvidia": {
         "nitido": {
-            "label": "DLSS NÍTIDO",
-            "subtitle": "1080p · Perf K · Sem FG",
+            "label": "v20 NÍTIDO",
+            "subtitle": "1080p · Perf K · Hydra RAGE 9",
             "dlss_mode": "performance",
             "dlss_preset": "k",
             "framegen": "off",
             "console": "series-s",
             "fps_max": "60",
+            "rage_low_shadows": "2",
+            "rage_low_volumetric": True,
+            "rage_lod_scale": "0.25",
+            "rage_small_cull": "4.5",
+            "rage_vehicle_lod": "2.0",
         },
         "maxfps": {
-            "label": "DLSS MAX FPS",
-            "subtitle": "1080p · Ultra K · Menor VRAM",
+            "label": "v20 20 FPS TURBO",
+            "subtitle": "1080p · Ultra K · Máximo FPS",
             "dlss_mode": "ultraperformance",
             "dlss_preset": "k",
             "framegen": "off",
             "console": "series-s",
             "fps_max": "60",
+            "rage_low_shadows": "2",
+            "rage_low_volumetric": True,
+            "rage_lod_scale": "0.25",
+            "rage_small_cull": "4.5",
+            "rage_vehicle_lod": "2.0",
         },
         "qualidade": {
-            "label": "DLSS QUALIDADE",
-            "subtitle": "1080p · Bal K · Nitidez Máx",
+            "label": "v20 ORIGINAL",
+            "subtitle": "1080p · Bal K · RAGE 9 Stock",
             "dlss_mode": "balanced",
             "dlss_preset": "k",
             "framegen": "off",
             "console": "series-s",
             "fps_max": "60",
+            "rage_low_shadows": "off",
+            "rage_low_volumetric": False,
+            "rage_lod_scale": "off",
+            "rage_small_cull": "off",
+            "rage_vehicle_lod": "off",
         },
     },
     "amd_rdna": {
@@ -319,7 +338,7 @@ class LauncherConfig:
     shader_banner: bool = True
     mouse_capture: bool = False
     ime_english: bool = False
-    # Lighting & effects options
+    # Lighting & effects options + VIctory-Hydra RAGE 9 in-memory engine quality controls (v20)
     ambient: str = "0.8"  # "0.8" | "1.0" | "0.6" | "0.5" | "off"
     ambient_specular: bool = False
     ambient_air: str = "1.5"  # "1.5" | "1.0" | "2.0" | "off"
@@ -327,10 +346,15 @@ class LauncherConfig:
     bvh_builder: bool = False
     early_depth: bool = True
     leave_out_mode: str = "perf"  # "perf" (@skip file) | "basic" (heat/defrag) | "off"
-    # Engine submission & CPU tuning options (from AconteseNvidia v0.2.4 + v19)
+    rage_low_shadows: str = "2"  # "2" (1024px) | "1" (1280px) | "off"
+    rage_low_volumetric: bool = True  # VICTORY_LOW_VOLUMETRIC=1 (128px / 7 mips)
+    rage_lod_scale: str = "0.25"  # "0.25" | "0.35" | "0.5" | "off"
+    rage_small_cull: str = "4.5"  # "4.5" | "2.0" | "off"
+    rage_vehicle_lod: str = "2.0"  # "2.0" | "1.0" | "off"
+    # Engine submission & CPU tuning options (from AconteseNvidia v0.2.4 + v20 community PRs)
     fast_cores: bool = True
     placed_order: bool = True
-    send_turbo_pack: bool = True  # LAND_ASIDE + PRELUDE_AHEAD + LIST_CLOSED_POOL + COPY_BESIDE + FAULT_UNLOCKED
+    send_turbo_pack: bool = True  # LAND_ASIDE + PRELUDE_AHEAD + LIST_CLOSED_POOL + COPY_BESIDE + FAULT_UNLOCKED + v20 SWEEP/BURY/QUEUE
     relay_stage: str = "2"  # "2" | "1" | "0"
     card_steps_stage: str = "2"  # "2" | "1" | "0"
     indirect_batch_stage: str = "2"  # "2" | "1" | "0"
@@ -338,6 +362,7 @@ class LauncherConfig:
     soft_views: bool = True
     d3d12_background: bool = False
     port_constants_mode: str = "auto"  # "auto" | "on" | "off"
+    ro_bar_rebar: bool = False  # Opt-in VICTORY_RO_BAR=1 for PCIe 4/5 RTX 40/50 (off on RTX 20/30)
     # AMD RDNA2+ options
     amd_vram_safe: bool = False
     # AMD RX 580 / No-Mesh-Shader options
@@ -425,6 +450,16 @@ class LauncherConfig:
                     if not (Path(cfg.game_dir) / "game_scarlett_master.exe").exists() and game_parent.exists():
                         cfg.game_dir = str(game_parent)
                     setattr(cfg, attr, fallback_exe)
+                    repaired = True
+            # Auto-upgrade saved v19 path to v20 PGO when bin-v20-pgo is staged locally
+            if DEFAULT_NVIDIA_EXE.parent.name == "bin-v20-pgo" and DEFAULT_NVIDIA_EXE.exists():
+                for attr in ("victory_exe", "amd_rdna_exe"):
+                    p_cur = Path(str(getattr(cfg, attr, "")))
+                    if p_cur.parent.name == "bin-v19-pgo" and p_cur.name.lower() == "victory.exe":
+                        setattr(cfg, attr, str(DEFAULT_NVIDIA_EXE))
+                        repaired = True
+                if Path(cfg.cache_dir).name == "cache-v19" and DEFAULT_CACHE_DIR.name == "cache-v20-wave32" and DEFAULT_CACHE_DIR.exists():
+                    cfg.cache_dir = str(DEFAULT_CACHE_DIR)
                     repaired = True
             if repaired:
                 try:
@@ -758,8 +793,26 @@ def build_victory_env(
                 "VICTORY_FAULT_UNLOCKED": "1",
                 "VICTORY_COPY_BESIDE": "1",
                 "VICTORY_STORE_BESIDE": "1",
+                # v20 CPU hotpath & stutter-elimination PRs (#3476, #3500)
+                "VICTORY_SWEEP_ASIDE": "1",
+                "VICTORY_QUEUE_POST": "1",
+                "VICTORY_BURY_ASIDE": "1",
+                "VICTORY_FENCE_NARROW": "1",
+                "VICTORY_LIST_BELOW_SUBMIT": "1",
             }
         )
+    env["VICTORY_RO_BAR"] = "1" if cfg.ro_bar_rebar else "0"
+    # VIctory-Hydra RAGE 9 verified byte-checked in-memory engine quality controls (v20)
+    if cfg.rage_low_shadows in ("1", "2"):
+        env["VICTORY_LOW_SHADOWS"] = cfg.rage_low_shadows
+    if cfg.rage_low_volumetric:
+        env["VICTORY_LOW_VOLUMETRIC"] = "1"
+    if cfg.rage_lod_scale != "off":
+        env["VICTORY_LOD_SCALE"] = cfg.rage_lod_scale
+    if cfg.rage_small_cull != "off":
+        env["VICTORY_SMALL_CULL"] = cfg.rage_small_cull
+    if cfg.rage_vehicle_lod != "off":
+        env["VICTORY_VEHICLE_LOD_BIAS"] = cfg.rage_vehicle_lod
     if cfg.soft_views:
         env["VICTORY_SOFT_VIEWS"] = "copies"
     if cfg.fullscreen:
