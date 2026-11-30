@@ -215,9 +215,8 @@ class DeckButton:
         self._img_normal: Optional[ImageTk.PhotoImage] = None
         self._img_hover: Optional[ImageTk.PhotoImage] = None
         self._img_disabled: Optional[ImageTk.PhotoImage] = None
-        self._base_normal: Optional[Image.Image] = None
-        self._base_hover: Optional[Image.Image] = None
-        self._base_disabled: Optional[Image.Image] = None
+        self._style: Optional[Dict[str, Any]] = None
+        self._render_key: Optional[Tuple[int, int]] = None
         self.tag = f"dbtn_{id(self)}"
         self.item_id = canvas.create_image(x, y, anchor="nw", tags=(self.tag,))
         register = getattr(canvas, "register_button", None)
@@ -244,21 +243,12 @@ class DeckButton:
         left_bar: Optional[Tuple[int, int, int]] = None,
         icon: Optional[str] = None,
     ) -> None:
-        # Renderiza uma única vez no tamanho-base; o redimensionamento apenas reamostra o cache.
-        self._base_normal = render_deck_button(
-            self.w, self.h, text, bg1, bg2, self.radius, self.font_size, subtitle, outline, text_color, sub_color, left_bar, icon, self.align_left
-        )
-        self._base_hover = render_deck_button(
-            self.w, self.h, text, self._boost(bg1, self.hover_boost), self._boost(bg2, self.hover_boost),
-            self.radius, self.font_size, subtitle, (118, 146, 188, 245) if outline else None,
-            text_color, (200, 214, 236), left_bar, icon, self.align_left,
-        )
-        self._base_disabled = render_deck_button(
-            self.w, self.h, text, (18, 23, 34), (18, 23, 34),
-            self.radius, self.font_size, subtitle, (36, 46, 64, 180),
-            (100, 114, 136), (78, 90, 110), None, icon, self.align_left,
-        )
-        self._render_images()
+        self._style = {
+            "text": text, "bg1": bg1, "bg2": bg2, "subtitle": subtitle,
+            "outline": outline, "text_color": text_color, "sub_color": sub_color,
+            "left_bar": left_bar, "icon": icon,
+        }
+        self._render_images(force=True)
 
     def set_scale(self, scale: float) -> None:
         if abs(self.scale - scale) < 0.0001:
@@ -266,18 +256,48 @@ class DeckButton:
         self.scale = scale
         self._render_images()
 
-    def _render_images(self) -> None:
-        if self._base_normal is None or self._base_hover is None or self._base_disabled is None:
+    def _render_images(self, force: bool = False) -> None:
+        if self._style is None:
             return
         size = (max(1, round(self.w * self.scale)), max(1, round(self.h * self.scale)))
-
-        def fit(image: Image.Image) -> Image.Image:
-            return image if image.size == size else image.resize(size, Image.Resampling.LANCZOS)
-
-        self._img_normal = ImageTk.PhotoImage(fit(self._base_normal))
-        self._img_hover = ImageTk.PhotoImage(fit(self._base_hover))
-        self._img_disabled = ImageTk.PhotoImage(fit(self._base_disabled))
+        if not force and size == self._render_key:
+            return
+        self._render_key = size
+        # O estado normal é sempre necessário; hover e desabilitado são gerados
+        # sob demanda para o redimensionamento não renderizar 3x cada botão.
+        self._img_normal = ImageTk.PhotoImage(self._make_variant("normal"))
+        self._img_hover = None
+        self._img_disabled = None
         self._refresh()
+
+    def _make_variant(self, kind: str) -> Image.Image:
+        assert self._style is not None and self._render_key is not None
+        st = self._style
+        size = self._render_key
+        radius = max(1, round(self.radius * self.scale))
+        font_size = max(5, round(self.font_size * self.scale))
+        if kind == "hover":
+            bg1 = self._boost(st["bg1"], self.hover_boost)
+            bg2 = self._boost(st["bg2"], self.hover_boost)
+            sub_color = (200, 214, 236)
+            outline = (118, 146, 188, 245) if st["outline"] else None
+            left_bar = st["left_bar"]
+        elif kind == "disabled":
+            bg1 = bg2 = (18, 23, 34)
+            sub_color = (78, 90, 110)
+            outline = (36, 46, 64, 180)
+            left_bar = None
+        else:
+            bg1, bg2 = st["bg1"], st["bg2"]
+            sub_color = st["sub_color"]
+            outline = st["outline"]
+            left_bar = st["left_bar"]
+        # Renderiza no tamanho final da janela; nada é ampliado depois.
+        return render_deck_button(
+            size[0], size[1], st["text"], bg1, bg2, radius, font_size,
+            st["subtitle"], outline, st["text_color"], sub_color, left_bar,
+            st["icon"], self.align_left, ui_scale=self.scale,
+        )
 
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = enabled
@@ -287,7 +307,16 @@ class DeckButton:
         self.canvas.itemconfigure(self.item_id, state="normal" if visible else "hidden")
 
     def _refresh(self) -> None:
-        img = self._img_disabled if not self.enabled else (self._img_hover if self._hover else self._img_normal)
+        if not self.enabled:
+            if self._img_disabled is None:
+                self._img_disabled = ImageTk.PhotoImage(self._make_variant("disabled"))
+            img = self._img_disabled
+        elif self._hover:
+            if self._img_hover is None:
+                self._img_hover = ImageTk.PhotoImage(self._make_variant("hover"))
+            img = self._img_hover
+        else:
+            img = self._img_normal
         if img is not None:
             self.canvas.itemconfigure(self.item_id, image=img)
 
@@ -334,7 +363,6 @@ class VictoryEngineDeckApp:
         self.updates_win: Optional[tk.Toplevel] = None
         self.deps_win: Optional[tk.Toplevel] = None
         self.last_update_check: Optional[UpdateCheckResult] = None
-        self._backdrop_bases: Dict[str, Image.Image] = {}
         self._backdrop_cache: Dict[Tuple[str, int, int], ImageTk.PhotoImage] = {}
         self._layout_scale = 1.0
         self._layout_offset_x = 0.0
@@ -387,11 +415,8 @@ class VictoryEngineDeckApp:
         key = (engine, target[0], target[1])
         if key not in self._backdrop_cache:
             meta = ENGINE_META[engine]
-            base = self._backdrop_bases.get(engine)
-            if base is None:
-                base = render_deck_backdrop(WIN_W, WIN_H, meta["accent"], meta["accent2"])  # type: ignore[arg-type]
-                self._backdrop_bases[engine] = base
-            img = base if base.size == target else base.resize(target, Image.Resampling.LANCZOS)
+            # Renderiza direto na resolução da janela para não ampliar o fundo 1080x650.
+            img = render_deck_backdrop(target[0], target[1], meta["accent"], meta["accent2"])  # type: ignore[arg-type]
             if len(self._backdrop_cache) >= 8:
                 self._backdrop_cache.clear()
             self._backdrop_cache[key] = ImageTk.PhotoImage(img)
@@ -615,7 +640,7 @@ class VictoryEngineDeckApp:
                 self.root.after_cancel(self._resize_after)
             except tk.TclError:
                 pass
-        self._resize_after = self.root.after(35, self._apply_pending_layout)
+        self._resize_after = self.root.after(60, self._apply_pending_layout)
 
     def _apply_pending_layout(self) -> None:
         self._resize_after = None
