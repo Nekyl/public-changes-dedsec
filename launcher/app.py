@@ -205,7 +205,8 @@ class VictoryEngineDeckApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         first_run = not CONFIG_PATH.exists()
-        self.cfg = LauncherConfig.load()
+        self.config_warnings: List[str] = []
+        self.cfg = LauncherConfig.load(report=self.config_warnings.append)
         self.hw = detect_hardware_profile()
         if first_run and "--preview" not in sys.argv:
             self.cfg.set_engine(self.hw.recommended_engine)
@@ -234,6 +235,10 @@ class VictoryEngineDeckApp:
         self._build_ui()
         self._apply_hw(self.hw)
         self._log("Victory Engine Deck pronto · Multi-GPU (NVIDIA + AMD + RX 580) · Trim 40s.")
+        if self.config_warnings:
+            for warning in self.config_warnings:
+                self._log(warning)
+            self.root.after(120, self._show_config_warnings)
         self._refresh_ui()
         threading.Thread(target=self._silent_update_check, daemon=True).start()
         self._pump_ui_queue()
@@ -251,6 +256,16 @@ class VictoryEngineDeckApp:
             self._log(f"Erro na interface: {exc_val}")
         except Exception:
             pass
+
+    def _show_config_warnings(self) -> None:
+        if not self.config_warnings:
+            return
+        messagebox.showwarning(
+            "Configuração inválida",
+            "\n\n".join(self.config_warnings)
+            + "\n\nO arquivo original foi preservado. Abra e salve as configurações para gravar os valores padrão.",
+            parent=self.root,
+        )
 
     def _setup_window(self) -> None:
         self.root.report_callback_exception = self._report_tk_error  # type: ignore[assignment]

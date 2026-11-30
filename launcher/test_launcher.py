@@ -1,5 +1,6 @@
 """Unit tests for VIctory Engine Deck (NVIDIA RTX, AMD RDNA2+, AMD RX 580 No-Mesh-Shaders)."""
 
+import json
 import os
 import tempfile
 import unittest
@@ -57,6 +58,47 @@ class EngineDeckTests(unittest.TestCase):
             loaded = LauncherConfig.load(p)
             self.assertEqual(loaded.engine, "amd_rx580")
             self.assertEqual(loaded.mem_clean_interval_s, 40)
+
+    def test_invalid_config_is_reported_and_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            warnings: list[str] = []
+
+            # 1. Broken JSON is quarantined, never overwritten, and defaults are used.
+            corrupt = root / "corrupt.json"
+            corrupt.write_text("{not valid json", encoding="utf-8")
+            cfg = LauncherConfig.load(corrupt, report=warnings.append)
+            self.assertEqual(cfg.engine, "nvidia")
+            self.assertFalse(corrupt.exists())
+            kept = list(root.glob("corrupt.invalid-*.json"))
+            self.assertEqual(len(kept), 1)
+            self.assertEqual(kept[0].read_text(encoding="utf-8"), "{not valid json")
+            self.assertTrue(any("ilegível" in w for w in warnings))
+
+            # 2. Wrong types / unknown values fall back to defaults without rewriting the file.
+            bad = root / "bad.json"
+            original = {
+                "engine": "does-not-exist",
+                "preset": "does-not-exist",
+                "fullscreen": "yes",
+                "mem_clean_interval_s": "abc",
+                "warm_jobs": 999,
+                "rx580_output": "640x480",
+                "fps_max": 30,
+                "unknown_key": True,
+            }
+            bad.write_text(json.dumps(original), encoding="utf-8")
+            warnings.clear()
+            cfg = LauncherConfig.load(bad, report=warnings.append)
+            self.assertEqual(cfg.engine, "nvidia")
+            self.assertFalse(cfg.fullscreen)
+            self.assertEqual(cfg.mem_clean_interval_s, 40)
+            self.assertEqual(cfg.warm_jobs, 12)
+            self.assertEqual(cfg.rx580_output, "1280x720")
+            self.assertEqual(cfg.fps_max, "60")
+            self.assertEqual(json.loads(bad.read_text(encoding="utf-8")), original)
+            self.assertTrue(warnings)
+            self.assertTrue(any("unknown_key" in w for w in warnings))
 
     def test_env_and_commands_for_all_three_engines(self) -> None:
         # 1. NVIDIA RTX v19 PGO
@@ -196,8 +238,12 @@ class EngineDeckTests(unittest.TestCase):
         self.assertIn("launcher-v2-config.json", PRESERVE_NAMES)
         with tempfile.TemporaryDirectory() as td:
             vp = Path(td) / "version.json"
-            LocalVersion(version="2.1.0", commit="12345678abcdef").save(vp)
-            loaded = LocalVersion.load(vp)
+            state = Path(td) / "install-state.json"
+            LocalVersion(version="2.1.0", commit="12345678abcdef").save(vp, state)
+            raw = json.loads(vp.read_text(encoding="utf-8"))
+            self.assertNotIn("commit", raw)
+            self.assertEqual(raw["version"], "2.1.0")
+            loaded = LocalVersion.load(vp, state)
             self.assertEqual(loaded.commit, "12345678abcdef")
         uc = UpdateCheckResult(ok=True, update_available=True, local_commit="aaaa1111", remote_commit="bbbb2222")
         self.assertEqual((uc.short_local, uc.short_remote), ("aaaa1111", "bbbb2222"))

@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Optional, Tuple
 
@@ -24,6 +24,9 @@ DEFAULT_BRANCH = "main"
 LAUNCHER_DIR = Path(__file__).resolve().parent
 APP_ROOT = LAUNCHER_DIR.parent
 VERSION_FILE = LAUNCHER_DIR / "version.json"
+# Installed commit/version state lives outside the clone so updating never dirties it.
+STATE_DIR = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "VictoryEngineDeck"
+INSTALL_STATE_FILE = STATE_DIR / "install-state.json"
 
 # Files/folders preserved untouched across updates
 PRESERVE_NAMES = {
@@ -41,28 +44,60 @@ class LocalVersion:
     version: str = "2.2.0"
     repo: str = DEFAULT_REPO
     branch: str = DEFAULT_BRANCH
-    commit: str = ""
+    # Runtime-only: resolved from `git rev-parse HEAD` or the install state file.
+    # It is intentionally never written to version.json (a commit cannot contain its own SHA).
+    commit: str = field(default="", compare=False)
     updated_at: str = ""
 
-    def save(self, path: Path = VERSION_FILE) -> None:
+    def metadata(self) -> Dict[str, str]:
+        return {
+            "version": self.version,
+            "repo": self.repo,
+            "branch": self.branch,
+            "updated_at": self.updated_at,
+        }
+
+    def save(
+        self,
+        path: Path = VERSION_FILE,
+        state_path: Optional[Path] = INSTALL_STATE_FILE,
+    ) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(
-                {
-                    "version": self.version,
-                    "repo": self.repo,
-                    "branch": self.branch,
-                    "commit": self.commit,
-                    "updated_at": self.updated_at,
-                },
-                indent=2,
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
+        meta = self.metadata()
+        existing: Optional[Dict] = None
+        if path.exists():
+            try:
+                existing = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                existing = None
+        # Only rewrite tracked release metadata when it actually changed.
+        if existing != meta:
+            path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+        if state_path is None:
+            return
+        try:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "commit": self.commit,
+                        "version": self.version,
+                        "updated_at": self.updated_at,
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
 
     @classmethod
-    def load(cls, path: Path = VERSION_FILE) -> "LocalVersion":
+    def load(
+        cls,
+        path: Path = VERSION_FILE,
+        state_path: Optional[Path] = INSTALL_STATE_FILE,
+    ) -> "LocalVersion":
         v = cls()
         if path.exists():
             try:
@@ -70,12 +105,25 @@ class LocalVersion:
                 v.version = str(raw.get("version", v.version))
                 v.repo = str(raw.get("repo", v.repo))
                 v.branch = str(raw.get("branch", v.branch))
+                # Backwards compatibility for files written by older versions.
                 v.commit = str(raw.get("commit", ""))
                 v.updated_at = str(raw.get("updated_at", ""))
             except Exception:
                 pass
-        if not v.commit and (APP_ROOT / ".git").exists():
-            v.commit = _git_head(APP_ROOT)
+        try:
+            in_repo = path.resolve().is_relative_to(APP_ROOT.resolve()) and (APP_ROOT / ".git").exists()
+        except (OSError, ValueError):
+            in_repo = False
+        if in_repo:
+            v.commit = _git_head(APP_ROOT) or v.commit
+        elif not v.commit and state_path is not None and state_path.exists():
+            try:
+                raw_state = json.loads(state_path.read_text(encoding="utf-8"))
+                v.commit = str(raw_state.get("commit", ""))
+                if not v.updated_at:
+                    v.updated_at = str(raw_state.get("updated_at", ""))
+            except (OSError, ValueError):
+                pass
         return v
 
 

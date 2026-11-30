@@ -15,7 +15,7 @@ import time
 import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_APPDATA = Path(os.environ.get("LOCALAPPDATA", str(APP_ROOT)))
@@ -308,6 +308,46 @@ ENGINE_PRESETS: Dict[str, Dict[str, Dict[str, object]]] = {
 }
 
 
+_CONFIG_ENUMS: Dict[str, Tuple[str, ...]] = {
+    "dlss_mode": ("performance", "ultraperformance", "balanced", "quality", "dlaa", "off"),
+    "dlss_preset": ("k", "j", "m", "l", "e", "auto"),
+    "framegen": ("off", "fsr", "dlss"),
+    "vram_mode": ("auto", "6gb", "8gb", "12gb"),
+    "texture_room_pct": ("auto", "70", "80", "86", "90", "92"),
+    "console": ("series-s", "series-x"),
+    "series_x_res": ("1440", "1080to1440", "4k"),
+    "fps_max": ("0", "30", "60", "120"),
+    "ambient": ("0.8", "1.0", "0.6", "0.5", "off"),
+    "ambient_air": ("1.5", "1.0", "2.0", "off"),
+    "leave_out_mode": ("perf", "basic", "off"),
+    "rage_low_shadows": ("2", "1", "off"),
+    "rage_lod_scale": ("0.25", "0.35", "0.5", "off"),
+    "rage_small_cull": ("2.0", "4.5", "off"),
+    "rage_vehicle_lod": ("2.0", "1.0", "off"),
+    "relay_stage": ("2", "1", "0"),
+    "card_steps_stage": ("2", "1", "0"),
+    "indirect_batch_stage": ("2", "1", "0"),
+    "port_constants_mode": ("auto", "on", "off"),
+    "rx580_fsr": ("ultra-performance", "performance", "off"),
+    "rx580_output": ("1280x720", "1600x900", "1920x1080"),
+}
+
+
+def _quarantine_config(path: Path) -> Optional[Path]:
+    """Moves a corrupt config aside so it can be inspected instead of silently overwritten."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    target = path.with_name(f"{path.stem}.invalid-{stamp}{path.suffix}")
+    counter = 1
+    while target.exists():
+        target = path.with_name(f"{path.stem}.invalid-{stamp}-{counter}{path.suffix}")
+        counter += 1
+    try:
+        path.replace(target)
+        return target
+    except OSError:
+        return None
+
+
 @dataclass
 class LauncherConfig:
     engine: str = "nvidia"  # "nvidia" | "amd_rdna" | "amd_rx580"
@@ -422,53 +462,130 @@ class LauncherConfig:
         path.write_text(json.dumps(asdict(self), indent=2, ensure_ascii=False), encoding="utf-8")
 
     @classmethod
-    def load(cls, path: Path = CONFIG_PATH) -> "LauncherConfig":
+    def load(
+        cls,
+        path: Path = CONFIG_PATH,
+        report: Optional[Callable[[str], None]] = None,
+    ) -> "LauncherConfig":
+        """Loads and validates the persisted configuration.
+
+        Invalid JSON is moved aside (quarantined) and never overwritten. Individual
+        invalid fields are reported and replaced by their defaults in memory, but the
+        file on disk is left untouched so the user can inspect or fix it.
+        """
+        warn = report or (lambda _message: None)
         if not path.exists():
             return cls()
+
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-            valid = {f.name for f in cls.__dataclass_fields__.values()}
-            filtered = {k: v for k, v in raw.items() if k in valid}
-            cfg = cls(**filtered)
-            if cfg.engine not in ENGINE_META:
-                cfg.engine = "nvidia"
-            cfg.mem_clean_interval_s = max(10, min(600, int(cfg.mem_clean_interval_s)))
-            cfg.warm_jobs = max(1, min(12, int(cfg.warm_jobs)))
-            cfg.shader_jobs = max(1, min(16, int(cfg.shader_jobs)))
-            cfg.rx580_mip_drop = max(0, min(3, int(cfg.rx580_mip_drop)))
-            cfg.framegen_mult = max(2, min(6, int(cfg.framegen_mult)))
-            # Auto-repair if user accidentally picked game_scarlett_master.exe as the emulator .exe!
-            repaired = False
-            for attr, fallback_exe in (
-                ("victory_exe", str(DEFAULT_NVIDIA_EXE)),
-                ("amd_rdna_exe", str(DEFAULT_NVIDIA_EXE)),
-                ("rx580_exe", str(DEFAULT_RX580_EXE)),
-            ):
-                val = str(getattr(cfg, attr, ""))
-                if Path(val).name.lower() == "game_scarlett_master.exe":
-                    game_parent = Path(val).parent
-                    if not (Path(cfg.game_dir) / "game_scarlett_master.exe").exists() and game_parent.exists():
-                        cfg.game_dir = str(game_parent)
-                    setattr(cfg, attr, fallback_exe)
+        except (OSError, ValueError) as exc:
+            kept = _quarantine_config(path)
+            location = f" foi movido para {kept.name}" if kept is not None else " foi preservado"
+            warn(f"Configuração ilegível em {path.name} ({exc}); o arquivo{location}. Usando os padrões.")
+            return cls()
+
+        if not isinstance(raw, dict):
+            kept = _quarantine_config(path)
+            location = f" foi movido para {kept.name}" if kept is not None else " foi preservado"
+            warn(f"Configuração inválida em {path.name} (esperado um objeto JSON); o arquivo{location}. Usando os padrões.")
+            return cls()
+
+        defaults = cls()
+        fields = {f.name: f for f in cls.__dataclass_fields__.values()}
+        unknown = sorted(set(raw) - set(fields))
+        if unknown:
+            warn(f"Configuração {path.name}: chaves desconhecidas ignoradas ({', '.join(unknown)}).")
+
+        problems: List[str] = []
+        cfg = cls()
+        for name, info in fields.items():
+            if name not in raw:
+                continue
+            value = raw[name]
+            expected = type(info.default)
+            if expected is bool:
+                valid = isinstance(value, bool)
+            elif expected is int:
+                valid = isinstance(value, int) and not isinstance(value, bool)
+            elif expected is str:
+                valid = isinstance(value, str)
+            else:
+                valid = True
+            if not valid:
+                problems.append(f"{name}={value!r} (esperado {expected.__name__})")
+                continue
+            setattr(cfg, name, value)
+
+        if cfg.engine not in ENGINE_META:
+            problems.append(f"engine={cfg.engine!r} (desconhecido)")
+            cfg.engine = "nvidia"
+        if cfg.preset not in ENGINE_PRESETS.get(cfg.engine, {}):
+            problems.append(f"preset={cfg.preset!r} (desconhecido para {cfg.engine})")
+            cfg.apply_preset(next(iter(ENGINE_PRESETS[cfg.engine])))
+
+        for name, allowed in _CONFIG_ENUMS.items():
+            value = getattr(cfg, name)
+            if value not in allowed:
+                problems.append(f"{name}={value!r} (esperado um de {', '.join(allowed)})")
+                setattr(cfg, name, getattr(defaults, name))
+
+        for name, low, high in (
+            ("mem_clean_interval_s", 10, 600),
+            ("warm_jobs", 1, 12),
+            ("shader_jobs", 1, 16),
+            ("rx580_mip_drop", 0, 3),
+            ("framegen_mult", 2, 6),
+        ):
+            value = getattr(cfg, name)
+            clamped = max(low, min(high, value))
+            if clamped != value:
+                problems.append(f"{name}={value!r} fora da faixa {low}..{high}")
+                setattr(cfg, name, clamped)
+
+        if problems:
+            detail = "; ".join(problems[:6])
+            if len(problems) > 6:
+                detail += f"; ... (+{len(problems) - 6})"
+            warn(
+                f"Configuração {path.name}: valores inválidos ignorados ({detail}). "
+                "Os padrões foram usados nesses campos e o arquivo original foi preservado."
+            )
+
+        # Auto-repair if user accidentally picked game_scarlett_master.exe as the emulator .exe!
+        repaired = False
+        for attr, fallback_exe in (
+            ("victory_exe", str(DEFAULT_NVIDIA_EXE)),
+            ("amd_rdna_exe", str(DEFAULT_NVIDIA_EXE)),
+            ("rx580_exe", str(DEFAULT_RX580_EXE)),
+        ):
+            val = str(getattr(cfg, attr, ""))
+            if Path(val).name.lower() == "game_scarlett_master.exe":
+                game_parent = Path(val).parent
+                if not (Path(cfg.game_dir) / "game_scarlett_master.exe").exists() and game_parent.exists():
+                    cfg.game_dir = str(game_parent)
+                setattr(cfg, attr, fallback_exe)
+                repaired = True
+        # Auto-upgrade saved v19 path to v20 PGO when bin-v20-pgo is staged locally
+        if DEFAULT_NVIDIA_EXE.parent.name == "bin-v20-pgo" and DEFAULT_NVIDIA_EXE.exists():
+            for attr in ("victory_exe", "amd_rdna_exe"):
+                p_cur = Path(str(getattr(cfg, attr, "")))
+                if p_cur.parent.name == "bin-v19-pgo" and p_cur.name.lower() == "victory.exe":
+                    setattr(cfg, attr, str(DEFAULT_NVIDIA_EXE))
                     repaired = True
-            # Auto-upgrade saved v19 path to v20 PGO when bin-v20-pgo is staged locally
-            if DEFAULT_NVIDIA_EXE.parent.name == "bin-v20-pgo" and DEFAULT_NVIDIA_EXE.exists():
-                for attr in ("victory_exe", "amd_rdna_exe"):
-                    p_cur = Path(str(getattr(cfg, attr, "")))
-                    if p_cur.parent.name == "bin-v19-pgo" and p_cur.name.lower() == "victory.exe":
-                        setattr(cfg, attr, str(DEFAULT_NVIDIA_EXE))
-                        repaired = True
-                if Path(cfg.cache_dir).name == "cache-v19" and DEFAULT_CACHE_DIR.name == "cache-v20-wave32" and DEFAULT_CACHE_DIR.exists():
-                    cfg.cache_dir = str(DEFAULT_CACHE_DIR)
-                    repaired = True
-            if repaired:
+            if Path(cfg.cache_dir).name == "cache-v19" and DEFAULT_CACHE_DIR.name == "cache-v20-wave32" and DEFAULT_CACHE_DIR.exists():
+                cfg.cache_dir = str(DEFAULT_CACHE_DIR)
+                repaired = True
+        if repaired:
+            warn(f"Configuração {path.name}: caminhos do motor foram corrigidos automaticamente.")
+            # Only persist automatic repairs when the file itself was valid; otherwise the
+            # user's original values must stay on disk for diagnosis.
+            if not problems:
                 try:
                     cfg.save(path)
                 except OSError:
                     pass
-            return cfg
-        except Exception:
-            return cls()
+        return cfg
 
 
 def effective_vram_tier(cfg: LauncherConfig, detected_vram_gib: float = 0.0) -> str:
