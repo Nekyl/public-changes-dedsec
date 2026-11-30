@@ -23,7 +23,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from PIL import Image, ImageTk
 
 from artwork import SIDEBAR_W, render_app_icon, render_deck_backdrop, render_deck_button
-from deps import DependencyItem, inspect_dependencies, install_dependency, is_agility_sdk_current
+from deps import DependencyItem, ensure_rx580_skip_lists, inspect_dependencies, install_dependency, is_agility_sdk_current
 from updater import (
     LocalVersion,
     UpdateCheckResult,
@@ -594,15 +594,20 @@ class VictoryEngineDeckApp:
         self.canvas.itemconfigure(self.txt_game_dir, text=_short_path(self.cfg.game_dir, 40))
         if eng == "nvidia":
             dlss_short = {"performance": "PERF", "ultraperformance": "ULTRA", "balanced": "BAL", "quality": "QUAL", "dlaa": "DLAA"}.get(self.cfg.dlss_mode, "OFF")
-            fg = "Sem FG" if self.cfg.framegen == "off" else f"FG {self.cfg.framegen.upper()}"
+            if self.cfg.framegen == "dlss":
+                fg = f"DLSS FG {self.cfg.framegen_mult}x"
+            elif self.cfg.framegen == "fsr":
+                fg = "FSR FG 2x"
+            else:
+                fg = "Sem FG"
             summary = f"{self.cfg.console.upper()} · DLSS {dlss_short} {self.cfg.dlss_preset.upper()} · HUD F3 {'ON' if self.cfg.hud_panel else 'OFF'} · {fg}"
         elif eng == "amd_rdna":
             safe = "720p 8GB Seguro" if self.cfg.amd_vram_safe else "1080p Padrão"
             fg = "Sem FG" if self.cfg.framegen == "off" else "FSR FG 2x"
-            summary = f"{self.cfg.console.upper()} · {safe} · PORT_CONST=1 · HUD F3 {'ON' if self.cfg.hud_panel else 'OFF'} · {fg}"
+            summary = f"{self.cfg.console.upper()} · {safe} · HUD F3 {'ON' if self.cfg.hud_panel else 'OFF'} · {fg}"
         else:
             fsr_short = {"ultra-performance": "ULTRA", "performance": "PERF", "off": "OFF"}.get(self.cfg.rx580_fsr, self.cfg.rx580_fsr.upper())
-            summary = f"{self.cfg.console.upper()} · 720p · Compute Mesh · Wave64 · FSR {fsr_short} · MipDrop {self.cfg.rx580_mip_drop}"
+            summary = f"{self.cfg.console.upper()} · {self.cfg.rx580_output} · THIN=1 + Skip RT · FSR {fsr_short} · MipDrop {self.cfg.rx580_mip_drop}"
         self.canvas.itemconfigure(self.txt_profile_summary, text=summary, fill=hex_col)
 
         # Engine-specific cache status
@@ -935,6 +940,11 @@ class VictoryEngineDeckApp:
         for note in ensure_seeded_dirs(self.cfg):
             self._log(note)
 
+        if self.cfg.engine == "amd_rx580":
+            skip_p = ensure_rx580_skip_lists(self.cfg)
+            if skip_p is not None:
+                self._log("Listas anti-travamento RX 580 (killfx/RT) aplicadas.")
+
         # Warn if shader/pipeline cache is completely cold (prevents 1–2 FPS live shader compilation!)
         self.cache_status = inspect_cache_status(self.cfg.active_cache_dir(), self.cfg.stream_cache_dir)
         if not self.cache_status.is_warm:
@@ -1159,9 +1169,9 @@ class VictoryEngineDeckApp:
         menu.add_command(label="Pasta de Saves (perfil)", command=lambda: self._open_folder_safe(self.cfg.data_dir, create_if_missing=True))
         menu.tk_popup(self.root.winfo_rootx() + 240, self.root.winfo_rooty() + 545)
 
-    # ---- Engine-Aware Custom Settings Modal ----
+    # ---- 4-Tab Engine-Aware Settings Modal (AconteseNvidia-inspired simple controls) ----
 
-    def open_settings(self) -> None:
+    def open_settings(self, initial_tab: str = "image") -> None:
         if self.settings_win is not None and self.settings_win.winfo_exists():
             self.settings_win.lift()
             return
@@ -1175,7 +1185,7 @@ class VictoryEngineDeckApp:
         win.title(f"Configurações · {meta['name']}")
         win.configure(bg=C_MODAL)
         win.resizable(False, False)
-        mw, mh = 640, 668
+        mw, mh = 710, 675
         px = self.root.winfo_x() + (WIN_W - mw) // 2
         py = max(12, self.root.winfo_y() + (WIN_H - mh) // 2)
         win.geometry(f"{mw}x{mh}+{max(0, px)}+{py}")
@@ -1208,7 +1218,7 @@ class VictoryEngineDeckApp:
         win.option_add("*TCombobox*Listbox.foreground", C_TEXT)
         win.option_add("*TCombobox*Listbox.selectBackground", "#27476E")
 
-        outer = tk.Frame(win, bg=C_MODAL, highlightbackground=hex_acc, highlightthickness=1, padx=22, pady=14)
+        outer = tk.Frame(win, bg=C_MODAL, highlightbackground=hex_acc, highlightthickness=1, padx=20, pady=14)
         outer.pack(fill="both", expand=True, padx=10, pady=10)
 
         tk.Label(outer, text=f"CONFIGURAÇÕES — {str(meta['name']).upper()}", bg=C_MODAL, fg=hex_acc, font=("Segoe UI", 12, "bold")).pack(anchor="w")
@@ -1220,136 +1230,291 @@ class VictoryEngineDeckApp:
             font=("Segoe UI", 8),
         ).pack(anchor="w", pady=(2, 10))
 
-        vram_lbl_map = {"auto": "Automático", "6gb": "6 GB Seguro (720p)", "8gb": "8 GB Seguro", "12gb": "12 GB+ Padrão"}
+        # Friendly label maps
+        vram_lbl = {"auto": "Automático", "6gb": "6 GB Seguro (720p)", "8gb": "8 GB Seguro", "12gb": "12 GB+ Padrão"}
+        res_lbl = {"1440": "2560x1440", "1080to1440": "1080p para 1440p", "4k": "3840x2160 (4K)"}
+        fps_lbl = {"0": "Sem limite", "30": "30 (do jogo)", "60": "60", "120": "120"}
+        tex_room_lbl = {"auto": "Automático", "70": "70%", "80": "80%", "86": "86%", "90": "90%", "92": "92%"}
+        leave_lbl = {"perf": "Máximo FPS (RT morto + Calor)", "basic": "Básico (Calor + Desfrag)", "off": "Rodar tudo (mais lento)"}
+        port_lbl = {"auto": "Automático", "on": "Ligado (1)", "off": "Desligado (0)"}
+
+        def _fg_to_label(fg: str, mult: int) -> str:
+            if fg == "fsr":
+                return "FSR 3 (2x)"
+            if fg == "dlss":
+                return f"DLSS {max(2, min(6, mult))}x"
+            return "Desligada"
+
+        def _active_exe_attr() -> str:
+            if eng == "amd_rx580":
+                return "rx580_exe"
+            if eng == "amd_rdna":
+                return "amd_rdna_exe"
+            return "victory_exe"
+
         v: Dict[str, tk.StringVar] = {
             "dlss_mode": tk.StringVar(value=self.cfg.dlss_mode),
             "dlss_preset": tk.StringVar(value=self.cfg.dlss_preset),
-            "framegen": tk.StringVar(value=self.cfg.framegen),
-            "vram_mode": tk.StringVar(value=vram_lbl_map.get(self.cfg.vram_mode, "Automático")),
+            "fg_choice": tk.StringVar(value=_fg_to_label(self.cfg.framegen, self.cfg.framegen_mult)),
+            "vram_mode": tk.StringVar(value=vram_lbl.get(self.cfg.vram_mode, "Automático")),
             "console": tk.StringVar(value=self.cfg.console),
-            "fps_max": tk.StringVar(value=self.cfg.fps_max),
+            "series_x_res": tk.StringVar(value=res_lbl.get(self.cfg.series_x_res, "2560x1440")),
+            "fps_max": tk.StringVar(value=fps_lbl.get(self.cfg.fps_max, "60")),
+            "texture_room_pct": tk.StringVar(value=tex_room_lbl.get(self.cfg.texture_room_pct, "Automático")),
+            # Screen & input
+            "fullscreen": tk.StringVar(value="Ligada" if self.cfg.fullscreen else "Desligada"),
+            "fps_line": tk.StringVar(value="Ligado" if self.cfg.fps_line else "Desligado"),
             "hud_panel": tk.StringVar(value="Ligado" if self.cfg.hud_panel else "Desligado"),
             "shader_banner": tk.StringVar(value="Ligado" if self.cfg.shader_banner else "Desligado"),
+            "mouse_capture": tk.StringVar(value="Ligado" if self.cfg.mouse_capture else "Desligado"),
+            "ime_english": tk.StringVar(value="Ligado" if self.cfg.ime_english else "Desligado"),
+            "mem_interval": tk.StringVar(value=f"{self.cfg.mem_clean_interval_s}s" if self.cfg.mem_clean_enabled else "Desligada"),
+            "warm_jobs": tk.StringVar(value=str(self.cfg.warm_jobs)),
+            # Lighting & effects
+            "ambient": tk.StringVar(value="Desligada" if self.cfg.ambient == "off" else self.cfg.ambient),
+            "ambient_specular": tk.StringVar(value="Ligado" if self.cfg.ambient_specular else "Desligado"),
+            "ambient_air": tk.StringVar(value="Sem limite" if self.cfg.ambient_air == "off" else self.cfg.ambient_air),
+            "leave_out_mode": tk.StringVar(value=leave_lbl.get(self.cfg.leave_out_mode, "Máximo FPS (RT morto + Calor)")),
+            "early_depth": tk.StringVar(value="Ligado" if self.cfg.early_depth else "Desligado"),
+            "water_light": tk.StringVar(value="Ligada" if self.cfg.water_light else "Desligada"),
+            "bvh_builder": tk.StringVar(value="Ligado (lento)" if self.cfg.bvh_builder else "Desligado"),
+            # Engine & CPU
+            "fast_cores": tk.StringVar(value="Ligado" if self.cfg.fast_cores else "Desligado"),
+            "placed_order": tk.StringVar(value="Ligado" if self.cfg.placed_order else "Desligado"),
+            "send_turbo_pack": tk.StringVar(value="Ligado" if self.cfg.send_turbo_pack else "Desligado"),
+            "relay_stage": tk.StringVar(value=self.cfg.relay_stage),
+            "card_steps_stage": tk.StringVar(value=self.cfg.card_steps_stage),
+            "indirect_batch_stage": tk.StringVar(value=self.cfg.indirect_batch_stage),
+            "wc_no_back": tk.StringVar(value="Ligado" if self.cfg.wc_no_back else "Desligado"),
+            "soft_views": tk.StringVar(value="Ligado" if self.cfg.soft_views else "Desligado"),
+            "d3d12_background": tk.StringVar(value="Ligada" if self.cfg.d3d12_background else "Desligada"),
+            "port_constants_mode": tk.StringVar(value=port_lbl.get(self.cfg.port_constants_mode, "Automático")),
+            # AMD RDNA2+ & RX 580
             "amd_vram_safe": tk.StringVar(value="Ligado (8GB)" if self.cfg.amd_vram_safe else "Desligado (12GB+)"),
             "rx580_fsr": tk.StringVar(value=self.cfg.rx580_fsr),
+            "rx580_output": tk.StringVar(value=self.cfg.rx580_output),
             "rx580_mip_drop": tk.StringVar(value=str(self.cfg.rx580_mip_drop)),
             "rx580_audio_off": tk.StringVar(value="Desligado (+FPS)" if self.cfg.rx580_audio_off else "Ligado"),
             "rx580_force_fallback": tk.StringVar(value="Forçado (Sem Mesh)" if self.cfg.rx580_force_fallback else "Automático"),
-            "mem_interval": tk.StringVar(value=f"{self.cfg.mem_clean_interval_s}s" if self.cfg.mem_clean_enabled else "Desligada"),
-            "warm_jobs": tk.StringVar(value=str(self.cfg.warm_jobs)),
-            "amd_rdna_exe": tk.StringVar(value=self.cfg.amd_rdna_exe),
+            "rx580_quality_cut": tk.StringVar(value="Ativado (+FPS / Anti-Trava)" if self.cfg.rx580_quality_cut else "Desligado (Original)"),
+            "rx580_sun_shadow": tk.StringVar(value="Ligadas" if self.cfg.rx580_sun_shadow else "Desligadas (+FPS)"),
+            "custom_exe": tk.StringVar(value=getattr(self.cfg, _active_exe_attr())),
         }
 
+        # Tab definitions
         if eng == "nvidia":
-            rows = [
-                ("DLSS (Upscaling)", "Performance + Preset K entrega 1080p nítido na RTX 3060.", "dlss_mode", ["performance", "ultraperformance", "balanced", "quality", "dlaa", "off"]),
-                ("Preset DLSS", "K = Transformer v1 (nítido e leve em RTX 20/30).", "dlss_preset", ["k", "j", "e", "m", "auto"]),
-                ("Orçamento de VRAM", "Auto aplica 6 GB Seguro na RTX 2060 e 12 GB+ na RTX 3060.", "vram_mode", ["Automático", "6 GB Seguro (720p)", "8 GB Seguro", "12 GB+ Padrão"]),
-                ("Geração de Quadros", "off = nativo; fsr = FSR 3 FG (RTX 20/30); dlss = RTX 40+.", "framegen", ["off", "fsr", "dlss"]),
-                ("Perfil de Console", "Series S economiza CPU e VRAM com mais FPS.", "console", ["series-s", "series-x"]),
-                ("Limite de FPS", "0 = sem limite. 60 mantém estabilidade.", "fps_max", ["60", "30", "0"]),
-                ("Monitor HUD (F3)", "FPS nativo, frametime, GPU, VRAM, CPU por núcleo e RAM.", "hud_panel", ["Ligado", "Desligado"]),
-                ("Banner de Shaders", "Aviso automático no topo central durante compilação.", "shader_banner", ["Ligado", "Desligado"]),
-                ("Limpeza de Memória", "Executa EmptyWorkingSet no processo do jogo.", "mem_interval", ["40s", "20s", "30s", "60s", "Desligada"]),
-                ("Processos no Warm", "4 processos é seguro em PCs de 16–24 GiB RAM.", "warm_jobs", ["2", "4", "6", "8"]),
+            tab_image = [
+                ("DLSS (Upscaling)", "Performance + Preset K entrega 1080p nítido com folga.", "dlss_mode", ["performance", "ultraperformance", "balanced", "quality", "dlaa", "off"]),
+                ("Modelo DLSS", "K = Transformer v1 (nítido e leve em RTX 20/30/40/50).", "dlss_preset", ["k", "j", "m", "l", "e", "auto"]),
+                ("Geração de Quadros", "FSR 3 (2x) em RTX 20/30; DLSS 2x (RTX 40) até 6x (RTX 50).", "fg_choice", ["Desligada", "FSR 3 (2x)", "DLSS 2x", "DLSS 3x", "DLSS 4x", "DLSS 5x", "DLSS 6x"]),
+                ("Orçamento de VRAM", "Auto aplica 6 GB Seguro na RTX 2060 e 12 GB+ na RTX 3060/5070.", "vram_mode", ["Automático", "6 GB Seguro (720p)", "8 GB Seguro", "12 GB+ Padrão"]),
+                ("VRAM para Texturas", "Automático usa 86% (ou 80% com Frame Gen ligado).", "texture_room_pct", ["Automático", "70%", "80%", "86%", "90%", "92%"]),
+                ("Perfil do Console", "Series S é mais leve e rápido; Series X tem mais detalhes.", "console", ["series-s", "series-x"]),
+                ("Resolução Series X", "Válido apenas quando o Perfil do Console está em Series X.", "series_x_res", ["2560x1440", "1080p para 1440p", "3840x2160 (4K)"]),
+                ("Limite de FPS", "Sem limite libera FPS máximo; 60/120 estabiliza frametime.", "fps_max", ["Sem limite", "120", "60", "30 (do jogo)"]),
             ]
         elif eng == "amd_rdna":
-            rows = [
+            tab_image = [
                 ("Modo VRAM Segura (8 GB)", "Reduz buffers/resolução para RX 6600 / RX 7600 8 GB.", "amd_vram_safe", ["Desligado (12GB+)", "Ligado (8GB)"]),
-                ("Geração de Quadros (FSR 3)", "FSR 3 dobra o FPS exibido em RDNA2/3/4.", "framegen", ["off", "fsr"]),
-                ("Perfil de Console", "Series S recomendado para 6 núcleos.", "console", ["series-s", "series-x"]),
-                ("Limite de FPS", "0 = sem limite. 60 evita picos no menu.", "fps_max", ["60", "30", "0"]),
-                ("Monitor HUD (F3)", "FPS, frametime, GPU, VRAM, CPU por núcleo e RAM.", "hud_panel", ["Ligado", "Desligado"]),
-                ("Banner de Shaders", "Aviso automático no topo central durante compilação.", "shader_banner", ["Ligado", "Desligado"]),
-                ("Limpeza de Memória", "Executa EmptyWorkingSet no processo do jogo.", "mem_interval", ["40s", "20s", "30s", "60s", "Desligada"]),
-                ("Processos no Warm", "4 processos recomendado para compilação paralela.", "warm_jobs", ["2", "4", "6", "8"]),
+                ("Geração de Quadros (FSR 3)", "FSR 3 dobra o FPS exibido em placas AMD RDNA2/3/4.", "fg_choice", ["Desligada", "FSR 3 (2x)"]),
+                ("VRAM para Texturas", "Automático usa 86% (ou 80% com Frame Gen ligado).", "texture_room_pct", ["Automático", "70%", "80%", "86%", "90%", "92%"]),
+                ("Perfil do Console", "Series S recomendado para maior FPS em 6–8 núcleos.", "console", ["series-s", "series-x"]),
+                ("Resolução Series X", "Válido apenas no perfil Series X.", "series_x_res", ["2560x1440", "1080p para 1440p", "3840x2160 (4K)"]),
+                ("Limite de FPS", "Sem limite libera FPS máximo; 60/120 evita picos no menu.", "fps_max", ["Sem limite", "120", "60", "30 (do jogo)"]),
             ]
         else:
-            rows = [
-                ("Emulação Mesh (Sem Mesh)", "Força Compute+VS mesmo em GPU com Mesh (ideal p/ teste e RX 580).", "rx580_force_fallback", ["Forçado (Sem Mesh)", "Automático"]),
-                ("AMD FidelityFX FSR", "Recomendado ultra-performance ou performance na RX 580 8 GB.", "rx580_fsr", ["ultra-performance", "performance", "off"]),
-                ("Texture Mip Drop", "2 economiza bastante VRAM em RX 580 8 GB (0 = full).", "rx580_mip_drop", ["2", "1", "0", "3"]),
-                ("Áudio no Modo RX 580", "Desligar áudio alivia CPU em builds experimentais RX 580.", "rx580_audio_off", ["Desligado (+FPS)", "Ligado"]),
-                ("Perfil de Console", "Series S obrigatório para caber em 8 GB VRAM.", "console", ["series-s", "series-x"]),
-                ("Limpeza de Memória", "Executa EmptyWorkingSet no victory-rx580.exe.", "mem_interval", ["40s", "20s", "30s", "60s", "Desligada"]),
-                ("Processos no Warm", "3–4 processos seguro em 16–24 GiB RAM.", "warm_jobs", ["2", "3", "4", "6"]),
+            tab_image = [
+                ("Resolução RX 580", "1280x720 é o mais estável em 8 GB VRAM.", "rx580_output", ["1280x720", "1600x900", "1920x1080"]),
+                ("Otimizações RX 580 (Anti-Trava)", "Patches de LOD/água/árvores do run_rx580.ps1 (+FPS, evita travar).", "rx580_quality_cut", ["Ativado (+FPS / Anti-Trava)", "Desligado (Original)"]),
+                ("Sombras do Sol (RX 580)", "Desligadas economizam muita GPU e VRAM na RX 580 8 GB.", "rx580_sun_shadow", ["Desligadas (+FPS)", "Ligadas"]),
+                ("AMD FidelityFX FSR", "Recomendado ultra-performance ou performance na RX 580.", "rx580_fsr", ["ultra-performance", "performance", "off"]),
+                ("Texture Mip Drop", "2 economiza bastante VRAM em 8 GB (0 = full).", "rx580_mip_drop", ["2", "1", "0", "3"]),
+                ("Áudio no Modo RX 580", "Desligar áudio alivia CPU durante carregamento e gameplay.", "rx580_audio_off", ["Desligado (+FPS)", "Ligado"]),
+                ("Emulação Mesh (Sem Mesh)", "Força Compute+VS para Polaris/Vega/RDNA1/GTX 10.", "rx580_force_fallback", ["Forçado (Sem Mesh)", "Automático"]),
+                ("Perfil do Console", "Series S obrigatório para caber em 8 GB VRAM.", "console", ["series-s", "series-x"]),
             ]
 
-        form = tk.Frame(outer, bg=C_MODAL)
-        form.pack(fill="both", expand=True)
-        for title, hint, vkey, options in rows:
-            r = tk.Frame(form, bg=C_MODAL)
-            r.pack(fill="x", pady=3)
-            left = tk.Frame(r, bg=C_MODAL)
-            left.pack(side="left", fill="x", expand=True)
-            tk.Label(left, text=title, bg=C_MODAL, fg=C_TEXT, font=("Segoe UI", 9, "bold")).pack(anchor="w")
-            tk.Label(left, text=hint, bg=C_MODAL, fg=C_MUTED, font=("Segoe UI", 7)).pack(anchor="w")
-            ttk.Combobox(r, textvariable=v[vkey], values=options, state="readonly", width=21, style="Deck.TCombobox").pack(side="right", padx=(10, 0))
+        tab_screen = [
+            ("Tela Cheia (Sem Borda)", "Inicia o jogo direto em tela cheia sem bordas.", "fullscreen", ["Desligada", "Ligada"]),
+            ("FPS no Topo", "Barra compacta de FPS no topo da tela.", "fps_line", ["Ligado", "Desligado"]),
+            ("Painel Completo (F3)", "Telemetria completa: frametime, GPU, VRAM, CPU por núcleo e RAM.", "hud_panel", ["Ligado", "Desligado"]),
+            ("Banner de Shaders", "Aviso automático no topo central durante compilação de shaders.", "shader_banner", ["Ligado", "Desligado"]),
+            ("Capturar o Mouse", "Trava o cursor na janela do jogo ao usar mouse/teclado.", "mouse_capture", ["Desligado", "Ligado"]),
+            ("Teclado em Inglês (IME)", "Evita conflitos de acentuação ABNT2 no input do jogo.", "ime_english", ["Desligado", "Ligado"]),
+            ("Limpeza Automática de RAM", "Executa EmptyWorkingSet quando o uso de RAM passa de 78%.", "mem_interval", ["40s", "20s", "30s", "60s", "Desligada"]),
+            ("Processos no Warm", "4 processos para 16–24 GB RAM; 6–8 para 32 GB+ RAM.", "warm_jobs", ["2", "4", "6", "8"]),
+        ]
 
-        lbl_amd_exe: Optional[tk.Label] = None
-        # Optional custom binary picker for AMD RDNA2+ (e.g. RAZDA4A_XEN.exe)
-        if eng == "amd_rdna":
-            bf = tk.Frame(outer, bg="#131B2A", highlightbackground="#293A56", highlightthickness=1, padx=10, pady=8)
-            bf.pack(fill="x", pady=(6, 0))
-            tk.Label(
-                bf,
-                text="EMULADOR AMD RDNA2+ (padrão: victory.exe · NÃO escolha game_scarlett_master.exe!)",
-                bg="#131B2A",
-                fg=C_MUTED,
-                font=("Segoe UI", 7, "bold"),
-            ).pack(anchor="w")
-            lbl_amd_exe = tk.Label(bf, text=_short_path(v["amd_rdna_exe"].get(), 56), bg="#131B2A", fg=C_TEXT, font=("Consolas", 8))
-            lbl_amd_exe.pack(side="left", pady=(2, 0))
+        tab_light = [
+            ("Estimativa de Luz (Ambient)", "Iluminação indireta sem o ray tracing pesado do jogo.", "ambient", ["0.8", "1.0", "0.6", "0.5", "Desligada"]),
+            ("Estimativa de Reflexos", "Reflexos aproximados (pode alterar cores em alguns carros).", "ambient_specular", ["Desligado", "Ligado"]),
+            ("Limite da Névoa (Air)", "Controla a intensidade máxima da névoa atmosférica.", "ambient_air", ["1.5", "1.0", "2.0", "Sem limite"]),
+            ("Pular Passes Pesados", "Deixa fora distorção de calor, desfragmentação e RT morto (+FPS).", "leave_out_mode", ["Máximo FPS (RT morto + Calor)", "Básico (Calor + Desfrag)", "Rodar tudo (mais lento)"]),
+            ("Profundidade Antecipada", "Early Depth Test mantém descarte rápido de pixels ocultos.", "early_depth", ["Ligado", "Desligado"]),
+            ("Luz na Água", "Ligada pode deixar a água verde com blocos escuros.", "water_light", ["Desligada", "Ligada"]),
+            ("Ray Tracing (BVH Builder)", "Experimental: muito pesado e pode causar falhas visuais.", "bvh_builder", ["Desligado", "Ligado (lento)"]),
+        ]
 
-            def pick_amd_exe() -> None:
-                p = filedialog.askopenfilename(title="Escolher emulador (victory.exe ou RAZDA4A_XEN.exe)", filetypes=[("Executável", "*.exe")], parent=win)
-                if not p:
-                    return
-                if Path(p).name.lower() == "game_scarlett_master.exe":
-                    self.cfg.game_dir = str(Path(p).parent)
-                    self.cfg.save()
-                    self._log(f"Pasta do jogo configurada automaticamente: {_short_path(self.cfg.game_dir, 36)}")
-                    self._refresh_ui()
-                    messagebox.showinfo(
-                        "Pasta do jogo configurada!",
-                        f"Você escolheu game_scarlett_master.exe (o executável do jogo).\n\n"
-                        f"A pasta do GTA VI foi configurada automaticamente para:\n{self.cfg.game_dir}\n\n"
-                        "O emulador continuou apontando para victory.exe.",
-                        parent=win,
-                    )
-                    return
-                v["amd_rdna_exe"].set(p)
-                if lbl_amd_exe is not None:
-                    lbl_amd_exe.configure(text=_short_path(p, 56))
+        tab_engine = [
+            ("Núcleos Rápidos (P-Cores)", "FAST_CORES=1 evita que o jogo rode nos E-cores lentos (i5/i7/i9).", "fast_cores", ["Ligado", "Desligado"]),
+            ("Ordem Otimizada (Placed)", "PLACED_ORDER=1 melhora o ordenamento de recursos na GPU.", "placed_order", ["Ligado", "Desligado"]),
+            ("Pacote Thread de Envio", "LAND_ASIDE + PRELUDE_AHEAD + COPY_BESIDE + FAULT_UNLOCKED.", "send_turbo_pack", ["Ligado", "Desligado"]),
+            ("Relay (Velocidade)", "2 = máximo paralelismo de cópia/envio; 1 = mais conservador.", "relay_stage", ["2", "1", "0"]),
+            ("Passos na Placa (Card Steps)", "2 = modo rápido na GPU; 0 = fallback se houver esticamento.", "card_steps_stage", ["2", "1", "0"]),
+            ("Lote de Indiretos", "Agrupa clamps indiretos reduzindo chamadas de CPU.", "indirect_batch_stage", ["2", "1", "0"]),
+            ("Pular Cópias Grandes (WC)", "Mantém escritas grandes write-combined direto na GPU.", "wc_no_back", ["Ligado", "Desligado"]),
+            ("Views Leves (Soft Views)", "Views leves evitam travadas nos cortes de câmera.", "soft_views", ["Ligado", "Desligado"]),
+            ("Compilação D3D12 em 2º Plano", "Desligada (0) evita engasgos durante gameplay.", "d3d12_background", ["Desligada", "Ligada"]),
+            ("Constantes no Lugar", "Automático: 0 em RTX Ampere, 1 em AMD RDNA.", "port_constants_mode", ["Automático", "Ligado (1)", "Desligado (0)"]),
+        ]
 
-            tk.Button(
-                bf, text="TROCAR .EXE", bg="#24334C", fg=C_TEXT, relief="flat", padx=10, pady=3, font=("Segoe UI", 8, "bold"), cursor="hand2", command=pick_amd_exe
-            ).pack(side="right")
-
+        # Tab bar + pinned footer + flexible tab content host
+        tab_bar = tk.Frame(outer, bg=C_MODAL)
+        tab_bar.pack(fill="x", pady=(0, 8))
         footer = tk.Frame(outer, bg=C_MODAL)
-        footer.pack(fill="x", pady=(14, 0))
+        footer.pack(side="bottom", fill="x", pady=(8, 0))
+        content_host = tk.Frame(outer, bg=C_MODAL)
+        content_host.pack(fill="both", expand=True)
+
+        tabs_meta = [
+            ("image", "1. IMAGEM", tab_image),
+            ("screen", "2. TELA E CONTROLES", tab_screen),
+            ("light", "3. LUZ E EFEITOS", tab_light),
+            ("engine", "4. MOTOR", tab_engine),
+        ]
+        tab_buttons: Dict[str, tk.Button] = {}
+        tab_frames: Dict[str, tk.Frame] = {}
+
+        lbl_custom_exe: Optional[tk.Label] = None
+
+        for tkey, tlabel, trows in tabs_meta:
+            tf = tk.Frame(content_host, bg=C_MODAL)
+            tab_frames[tkey] = tf
+            row_pady = 1 if len(trows) >= 9 else 3
+            for title, hint, vkey, options in trows:
+                r = tk.Frame(tf, bg=C_MODAL)
+                r.pack(fill="x", pady=row_pady)
+                left = tk.Frame(r, bg=C_MODAL)
+                left.pack(side="left", fill="x", expand=True)
+                tk.Label(left, text=title, bg=C_MODAL, fg=C_TEXT, font=("Segoe UI", 9, "bold")).pack(anchor="w")
+                tk.Label(left, text=hint, bg=C_MODAL, fg=C_MUTED, font=("Segoe UI", 7)).pack(anchor="w")
+                ttk.Combobox(r, textvariable=v[vkey], values=options, state="readonly", width=26, style="Deck.TCombobox").pack(side="right", padx=(10, 0))
+
+            if tkey == "engine":
+                bf = tk.Frame(tf, bg="#131B2A", highlightbackground="#293A56", highlightthickness=1, padx=10, pady=5)
+                bf.pack(fill="x", pady=(6, 0))
+                tk.Label(
+                    bf,
+                    text="MOTOR CUSTOMIZADO OPCIONAL (ex: victory.exe, AconteseNvidia ou RAZDA4A_XEN — NÃO escolha game_scarlett_master.exe)",
+                    bg="#131B2A",
+                    fg=C_MUTED,
+                    font=("Segoe UI", 7, "bold"),
+                ).pack(anchor="w")
+                lbl_custom_exe = tk.Label(bf, text=_short_path(v["custom_exe"].get(), 62), bg="#131B2A", fg=C_TEXT, font=("Consolas", 8))
+                lbl_custom_exe.pack(side="left", pady=(2, 0))
+
+                def pick_custom_exe() -> None:
+                    p = filedialog.askopenfilename(title="Escolher motor (victory.exe / victory-rx580.exe / RAZDA4A_XEN.exe)", filetypes=[("Executável", "*.exe")], parent=win)
+                    if not p:
+                        return
+                    if Path(p).name.lower() == "game_scarlett_master.exe":
+                        self.cfg.game_dir = str(Path(p).parent)
+                        self.cfg.save()
+                        self._log(f"Pasta do jogo configurada automaticamente: {_short_path(self.cfg.game_dir, 36)}")
+                        self._refresh_ui()
+                        messagebox.showinfo(
+                            "Pasta do jogo configurada!",
+                            f"Você escolheu game_scarlett_master.exe (o executável do jogo).\n\n"
+                            f"A pasta do GTA VI foi configurada automaticamente para:\n{self.cfg.game_dir}\n\n"
+                            "O motor continuou apontando para o emulador.",
+                            parent=win,
+                        )
+                        return
+                    v["custom_exe"].set(p)
+                    if lbl_custom_exe is not None:
+                        lbl_custom_exe.configure(text=_short_path(p, 62))
+
+                tk.Button(
+                    bf, text="TROCAR MOTOR", bg="#24334C", fg=C_TEXT, relief="flat", padx=10, pady=3, font=("Segoe UI", 8, "bold"), cursor="hand2", command=pick_custom_exe
+                ).pack(side="right")
+
+        def select_tab(active_key: str) -> None:
+            for k, f in tab_frames.items():
+                f.pack_forget()
+            tab_frames[active_key].pack(fill="both", expand=True)
+            for k, b in tab_buttons.items():
+                if k == active_key:
+                    b.configure(bg=hex_acc, fg="#081018")
+                else:
+                    b.configure(bg="#162033", fg=C_TEXT)
+
+        for tkey, tlabel, _ in tabs_meta:
+            b = tk.Button(
+                tab_bar,
+                text=tlabel,
+                bg="#162033",
+                fg=C_TEXT,
+                activebackground="#243552",
+                activeforeground="#FFFFFF",
+                relief="flat",
+                padx=12,
+                pady=6,
+                font=("Segoe UI", 8, "bold"),
+                cursor="hand2",
+                command=lambda k=tkey: select_tab(k),
+            )
+            b.pack(side="left", padx=(0, 6))
+            tab_buttons[tkey] = b
+
+        select_tab(initial_tab if initial_tab in tab_frames else "image")
 
         def restore_defaults() -> None:
             fresh = LauncherConfig(engine=eng)
             fresh.set_engine(eng)
             v["dlss_mode"].set(fresh.dlss_mode)
             v["dlss_preset"].set(fresh.dlss_preset)
-            v["framegen"].set(fresh.framegen)
+            v["fg_choice"].set(_fg_to_label(fresh.framegen, fresh.framegen_mult))
             v["vram_mode"].set("Automático")
             v["console"].set(fresh.console)
-            v["fps_max"].set(fresh.fps_max)
+            v["series_x_res"].set(res_lbl[fresh.series_x_res])
+            v["fps_max"].set(fps_lbl[fresh.fps_max])
+            v["texture_room_pct"].set("Automático")
+            v["fullscreen"].set("Desligada")
+            v["fps_line"].set("Ligado")
             v["hud_panel"].set("Ligado")
             v["shader_banner"].set("Ligado")
+            v["mouse_capture"].set("Desligado")
+            v["ime_english"].set("Desligado")
+            v["mem_interval"].set("40s")
+            v["warm_jobs"].set("4")
+            v["ambient"].set(fresh.ambient)
+            v["ambient_specular"].set("Desligado")
+            v["ambient_air"].set(fresh.ambient_air)
+            v["leave_out_mode"].set(leave_lbl[fresh.leave_out_mode])
+            v["early_depth"].set("Ligado")
+            v["water_light"].set("Desligada")
+            v["bvh_builder"].set("Desligado")
+            v["fast_cores"].set("Ligado")
+            v["placed_order"].set("Ligado")
+            v["send_turbo_pack"].set("Ligado")
+            v["relay_stage"].set("2")
+            v["card_steps_stage"].set("2")
+            v["indirect_batch_stage"].set("2")
+            v["wc_no_back"].set("Ligado")
+            v["soft_views"].set("Ligado")
+            v["d3d12_background"].set("Desligada")
+            v["port_constants_mode"].set("Automático")
             v["amd_vram_safe"].set("Desligado (12GB+)")
             v["rx580_fsr"].set(fresh.rx580_fsr)
+            v["rx580_output"].set(fresh.rx580_output)
             v["rx580_mip_drop"].set(str(fresh.rx580_mip_drop))
             v["rx580_audio_off"].set("Desligado (+FPS)")
             v["rx580_force_fallback"].set("Forçado (Sem Mesh)")
-            v["mem_interval"].set("40s")
-            v["warm_jobs"].set("4")
-            v["amd_rdna_exe"].set(fresh.amd_rdna_exe)
-            if lbl_amd_exe is not None:
-                lbl_amd_exe.configure(text=_short_path(fresh.amd_rdna_exe, 56))
+            v["rx580_quality_cut"].set("Ativado (+FPS / Anti-Trava)")
+            v["rx580_sun_shadow"].set("Desligadas (+FPS)")
+            v["custom_exe"].set(getattr(fresh, _active_exe_attr()))
+            if lbl_custom_exe is not None:
+                lbl_custom_exe.configure(text=_short_path(v["custom_exe"].get(), 62))
 
         def do_clear_cache() -> None:
             if not messagebox.askyesno("Limpar Cache", f"Limpar shaders/pipelines de [{meta['name']}]? Seus saves ficam intactos.", parent=win):
@@ -1363,21 +1528,72 @@ class VictoryEngineDeckApp:
                 messagebox.showerror("Erro", str(exc), parent=win)
 
         def save_and_close() -> None:
-            vram_rev = {"Automático": "auto", "6 GB Seguro (720p)": "6gb", "8 GB Seguro": "8gb", "12 GB+ Padrão": "12gb"}
+            vram_rev = {val: k for k, val in vram_lbl.items()}
+            res_rev = {val: k for k, val in res_lbl.items()}
+            fps_rev = {val: k for k, val in fps_lbl.items()}
+            tex_rev = {val: k for k, val in tex_room_lbl.items()}
+            leave_rev = {val: k for k, val in leave_lbl.items()}
+            port_rev = {val: k for k, val in port_lbl.items()}
+
             self.cfg.dlss_mode = v["dlss_mode"].get()
             self.cfg.dlss_preset = v["dlss_preset"].get()
-            self.cfg.framegen = v["framegen"].get()
+            fg_str = v["fg_choice"].get()
+            if fg_str.startswith("FSR"):
+                self.cfg.framegen = "fsr"
+                self.cfg.framegen_mult = 2
+            elif fg_str.startswith("DLSS "):
+                self.cfg.framegen = "dlss"
+                try:
+                    self.cfg.framegen_mult = max(2, min(6, int(fg_str.split()[1].rstrip("x"))))
+                except Exception:
+                    self.cfg.framegen_mult = 2
+            else:
+                self.cfg.framegen = "off"
+
             self.cfg.vram_mode = vram_rev.get(v["vram_mode"].get(), "auto")
             self.cfg.console = v["console"].get()
-            self.cfg.fps_max = v["fps_max"].get()
+            self.cfg.series_x_res = res_rev.get(v["series_x_res"].get(), "1440")
+            self.cfg.fps_max = fps_rev.get(v["fps_max"].get(), "60")
+            self.cfg.texture_room_pct = tex_rev.get(v["texture_room_pct"].get(), "auto")
+
+            self.cfg.fullscreen = v["fullscreen"].get() == "Ligada"
+            self.cfg.fps_line = v["fps_line"].get() == "Ligado"
             self.cfg.hud_panel = v["hud_panel"].get() == "Ligado"
             self.cfg.shader_banner = v["shader_banner"].get() == "Ligado"
+            self.cfg.mouse_capture = v["mouse_capture"].get() == "Ligado"
+            self.cfg.ime_english = v["ime_english"].get() == "Ligado"
+
+            amb_val = v["ambient"].get()
+            self.cfg.ambient = "off" if amb_val == "Desligada" else amb_val
+            self.cfg.ambient_specular = v["ambient_specular"].get() == "Ligado"
+            air_val = v["ambient_air"].get()
+            self.cfg.ambient_air = "off" if air_val == "Sem limite" else air_val
+            self.cfg.leave_out_mode = leave_rev.get(v["leave_out_mode"].get(), "perf")
+            self.cfg.early_depth = v["early_depth"].get() == "Ligado"
+            self.cfg.water_light = v["water_light"].get() == "Ligada"
+            self.cfg.bvh_builder = v["bvh_builder"].get().startswith("Ligado")
+
+            self.cfg.fast_cores = v["fast_cores"].get() == "Ligado"
+            self.cfg.placed_order = v["placed_order"].get() == "Ligado"
+            self.cfg.send_turbo_pack = v["send_turbo_pack"].get() == "Ligado"
+            self.cfg.relay_stage = v["relay_stage"].get()
+            self.cfg.card_steps_stage = v["card_steps_stage"].get()
+            self.cfg.indirect_batch_stage = v["indirect_batch_stage"].get()
+            self.cfg.wc_no_back = v["wc_no_back"].get() == "Ligado"
+            self.cfg.soft_views = v["soft_views"].get() == "Ligado"
+            self.cfg.d3d12_background = v["d3d12_background"].get() == "Ligada"
+            self.cfg.port_constants_mode = port_rev.get(v["port_constants_mode"].get(), "auto")
+
             self.cfg.amd_vram_safe = v["amd_vram_safe"].get().startswith("Ligado")
-            self.cfg.amd_rdna_exe = v["amd_rdna_exe"].get()
             self.cfg.rx580_fsr = v["rx580_fsr"].get()
+            self.cfg.rx580_output = v["rx580_output"].get()
             self.cfg.rx580_mip_drop = int(v["rx580_mip_drop"].get())
             self.cfg.rx580_audio_off = v["rx580_audio_off"].get().startswith("Desligado")
             self.cfg.rx580_force_fallback = v["rx580_force_fallback"].get().startswith("Forçado")
+            self.cfg.rx580_quality_cut = v["rx580_quality_cut"].get().startswith("Ativado")
+            self.cfg.rx580_sun_shadow = v["rx580_sun_shadow"].get() == "Ligadas"
+            setattr(self.cfg, _active_exe_attr(), v["custom_exe"].get())
+
             mi = v["mem_interval"].get()
             if mi == "Desligada":
                 self.cfg.mem_clean_enabled = False
@@ -1844,6 +2060,13 @@ def main() -> None:
                 _capture_window_png(app.settings_win, out_dir / "deck-config-rx580.png")
                 app.settings_win.destroy()
             app._select_engine("nvidia")
+            app.open_settings(initial_tab="engine")
+            root.after(250, step4b)
+
+        def step4b() -> None:
+            if app.settings_win is not None:
+                _capture_window_png(app.settings_win, out_dir / "deck-config-motor.png")
+                app.settings_win.destroy()
             app.open_updates()
             root.after(250, step5)
 

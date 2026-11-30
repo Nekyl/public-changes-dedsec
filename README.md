@@ -1,8 +1,8 @@
 # VIctory Engine Deck · Multi-GPU (NVIDIA RTX, AMD RDNA2+ e AMD RX 580)
 
-> **Novo em v2.1:** Interface desktop original (**VIctory Engine Deck**) com suporte a **NVIDIA RTX (`v19 PGO`)**, **AMD RDNA2+ (`RX 6000/7000/9000`)** e **AMD RX 580 / GPUs sem Mesh Shaders (`Compute+VS`)**, **Atualizador Automático pelo GitHub**, **Gerenciador de Dependências em 1 clique**, aquecimento separado de **Shaders** e **Pipelines**, e **limpeza automática de RAM a cada 40 segundos**.
+> **Novo em v2.2:** Painel simples em **4 abas** (`1. IMAGEM`, `2. TELA E CONTROLES`, `3. LUZ E EFEITOS`, `4. MOTOR`) inspirado no `AconteseNvidia` com otimizações de **P-Cores (`FAST_CORES`)**, **thread de envio (`LAND_ASIDE` / `PRELUDE_AHEAD` / `FAULT_UNLOCKED` / `COPY_BESIDE`)**, **DLSS Multi-FG 2x–6x**, **modo anti-travamento para AMD RX 580 8 GB** (listas oficiais `skip_*` de RT/killfx + `THIN=1` + patches de LOD/sombras + overflow L0), suporte a **motor `.exe` customizado**, **Atualizador pelo GitHub** e **Gerenciador de Dependências em 1 clique**.
 >
-> Nenhum arquivo proprietário do jogo ou DLL de terceiros é hospedado neste repositório — o jogo vem da sua instalação local e os SDKs oficiais (Microsoft Direct3D 12 Agility SDK, NVIDIA Streamline/DLSS e AMD FidelityFX SDK v2.4.0) são baixados diretamente das fontes oficiais pelo botão **DEPENDÊNCIAS**.
+> Nenhum arquivo proprietário do jogo ou DLL de terceiros é hospedado neste repositório — o jogo vem da sua instalação local e os SDKs oficiais (Microsoft Direct3D 12 Agility SDK 1.620.2, NVIDIA Streamline/DLSS e AMD FidelityFX SDK v2.4.0) são baixados diretamente das fontes oficiais pelo botão **DEPENDÊNCIAS**.
 
 ## Início Rápido (VIctory Engine Deck)
 
@@ -19,10 +19,11 @@
 
 | Recurso | Descrição |
 | --- | --- |
-| **Multi-GPU (3 Motores)** | **NVIDIA RTX (`v19 PGO`)**, **AMD RDNA2+** (`Wave64` nativo) e **AMD RX 580 / Sem Mesh Shaders** (`bymsec/victory-rx580`, emulação `Compute+VS` + `Wave64`, também útil para RDNA1 / GTX 10). |
+| **Multi-GPU (3 Motores)** | **NVIDIA RTX (`v19 PGO` + `FAST_CORES` + DLSS 2x–6x)**, **AMD RDNA2+** (`Wave64` nativo) e **AMD RX 580 / Sem Mesh Shaders** (`bymsec/victory-rx580`, `THIN=1`, listas `skip_*` anti-travamento, overflow 8 GB e patches de LOD/sombras). |
+| **Configurações em 4 Abas** | Menu organizado em **Imagem**, **Tela e Controles**, **Luz e Efeitos** e **Motor** (P-Cores, Placed Order, Thread de Envio, Relay, Card Steps, Soft Views, `D3D12_BACKGROUND=0`, Ambient/Névoa/Água e troca opcional de `.exe` do motor). |
 | **HUD F3 Colorido (`v19`)** | Patch [`patches/VIctory-NVIDIA-v2026.11.29.01-rtx3060-v19.patch`](patches/VIctory-NVIDIA-v2026.11.29.01-rtx3060-v19.patch) adiciona HUD estilo telemetria com gráfico de frametime, 1% low, GPU %, VRAM (local/budget/cap/shared), barras individuais por núcleo de CPU, RAM, aviso automático `COMPILING SHADERS: N LEFT`, `CardCpu::Lazy` e leitura NVMe `OVERLAPPED`. |
-| **Aquecimento de Cache** | Botões dedicados **`AQUECER SHADERS`**, **`AQUECER PIPELINES`** e **`PRÉ-COMPILAR TUDO`** com barra de progresso em tempo real e caches isolados por arquitetura. |
-| **Limpeza de RAM (40s)** | Aplica `EmptyWorkingSet` apenas no processo do jogo a cada **40 segundos** + `VICTORY_WS_TRIM_COOLDOWN_S=40` para conter o crescimento da memória residente sem congelar a GPU. |
+| **Aquecimento de Cache** | Botões dedicados **`AQUECER SHADERS`**, **`AQUECER PIPELINES`** e **`PRÉ-COMPILAR TUDO`** com barra de progresso em tempo real, aviso contra cache frio (1–2 FPS) e caches isolados por arquitetura. |
+| **Limpeza de RAM (40s)** | Aplica `EmptyWorkingSet` no processo do jogo sob pressão de RAM (`>= 78%` ou `< 5 GiB` livres) para conter vazamento sem causar stutter em PCs com 32 GB+ RAM. |
 | **Atualizador pelo GitHub** | Botão **`ATUALIZAÇÕES`** verifica novos commits no repositório `luiksksk/public-changes-dedsec` automaticamente ao abrir e aplica a atualização em 1 clique (via `git pull --ff-only` ou ZIP oficial do GitHub com backup automático, preservando suas configurações, saves e caches). |
 | **Gerenciador de Dependências** | Botão **`DEPENDÊNCIAS`** verifica e instala pacotes Python, Microsoft Agility SDK, NVIDIA DLSS, AMD FidelityFX SDK v2.4.0 e dispara a compilação local dos binários. |
 

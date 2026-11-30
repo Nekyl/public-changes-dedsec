@@ -79,13 +79,19 @@ class EngineDeckTests(unittest.TestCase):
         self.assertEqual(rdna_env["VICTORY_PORT_CONSTANTS"], "1")
         self.assertEqual(rdna_env["VICTORY_WS_TRIM_COOLDOWN_S"], "40")
 
-        # 3. AMD RX 580 (No Mesh Shaders)
+        # 3. AMD RX 580 (No Mesh Shaders + anti-freeze THIN=1 + 8 GB overflow + quality patches)
         rx = LauncherConfig()
         rx.set_engine("amd_rx580")
         rx_env = build_victory_env(rx, base_env={})
         self.assertEqual(rx_env["VICTORY_MESH_FALLBACK"], "1")
         self.assertEqual(rx_env["VICTORY_WAVE32_HALVES"], "1")
         self.assertEqual(rx_env["VICTORY_GI_STANDIN"], "1")
+        self.assertEqual(rx_env["VICTORY_THIN"], "1")
+        self.assertEqual(rx_env["VICTORY_TEXTURE_OVERFLOW_L0"], "1")
+        self.assertEqual(rx_env["VICTORY_CARD_ROOM_FOR_TARGETS_MB"], "384")
+        self.assertEqual(rx_env["VICTORY_TITLE_HIGHEST"], "-1")
+        self.assertEqual(rx_env["VICTORY_UPSCALER"], "6")
+        self.assertIn("0x1c9bea0=", rx_env["VICTORY_PATCH"])
         self.assertEqual(rx_env["VICTORY_FSR"], "ultra-performance")
         self.assertEqual(build_command(rx, "shaders")[1:3], ["translate", "--cache"])
         self.assertEqual(build_command(rx, "warm")[1:4], ["translate", "--cache", "--pipelines"])
@@ -131,13 +137,26 @@ class EngineDeckTests(unittest.TestCase):
         self.assertEqual(rtx2060_env["VICTORY_WINDOW_MAX"], "1280x720")
         self.assertEqual(rtx2060_env["VICTORY_ADAPTER"], "NVIDIA GeForce RTX 2060")
 
-        # High-end PC (i9-14900K 32t + RTX 5070 12GB + 32GB RAM) gets full upstream throughput & discrete GPU pin!
+        # High-end PC (i9-14900K 32t + RTX 5070 12GB + 32GB RAM) gets full upstream throughput, AconteseNvidia switches & discrete GPU pin!
+        rtx5070_cfg = LauncherConfig(
+            engine="nvidia", console="series-x", series_x_res="1440", framegen="dlss", framegen_mult=4, fullscreen=True
+        )
         rtx5070_env = build_victory_env(
-            LauncherConfig(engine="nvidia"), base_env={}, detected_vram_gib=12.0, detected_gpu_name="NVIDIA GeForce RTX 5070", detected_cpu_threads=32, detected_ram_gib=32.0
+            rtx5070_cfg, base_env={}, detected_vram_gib=12.0, detected_gpu_name="NVIDIA GeForce RTX 5070", detected_cpu_threads=32, detected_ram_gib=32.0
         )
         self.assertEqual(rtx5070_env["VICTORY_ADAPTER"], "NVIDIA GeForce RTX 5070")
         self.assertEqual(rtx5070_env["VICTORY_THIN_THREADS"], "8")
         self.assertEqual(rtx5070_env["VICTORY_WIDE_THREADS"], "6")
+        self.assertEqual(rtx5070_env["VICTORY_UNDER_THREADS"], "6")
+        self.assertEqual(rtx5070_env["VICTORY_LAND_THREADS"], "4")
+        self.assertEqual(rtx5070_env["VICTORY_FAST_CORES"], "1")
+        self.assertEqual(rtx5070_env["VICTORY_PLACED_ORDER"], "1")
+        self.assertEqual(rtx5070_env["VICTORY_LAND_ASIDE"], "1")
+        self.assertEqual(rtx5070_env["VICTORY_FAULT_UNLOCKED"], "1")
+        self.assertEqual(rtx5070_env["VICTORY_D3D12_BACKGROUND"], "0")
+        self.assertEqual(rtx5070_env["VICTORY_FULLSCREEN"], "1")
+        self.assertEqual(rtx5070_env["VICTORY_NATIVE_1440P"], "1")
+        self.assertEqual(rtx5070_env["VICTORY_FRAMEGEN_X"], "4")
         self.assertEqual(rtx5070_env["VICTORY_HELPER_PRIORITY"], "1")
         self.assertEqual(rtx5070_env["VICTORY_KEEP_FREED"], "1")
         self.assertEqual(rtx5070_env["VICTORY_WS_TRIM_MB"], "0")

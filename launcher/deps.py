@@ -308,11 +308,43 @@ def _extract_rx580_zip(raw: bytes, dst: Path, tag: str, log: Callable[[str], Non
                 if not _is_valid_pe(out_dll):
                     out_dll.write_bytes(zf.read(n))
 
-    from core import _RX580_CLI_CACHE
-    _RX580_CLI_CACHE.pop(str(dst), None)
+        # Stage bundled RX 580 skip lists (skip_killfx.txt, skip_bvhskin.txt, skip_sptrace.txt, etc.)
+        # Required to prevent post-Jason loading freeze & GPU hangs on RX 580 8 GB!
+        skip_dir = dst.parent / "skip"
+        skip_dir.mkdir(parents=True, exist_ok=True)
+        skip_cnt = 0
+        for n in names:
+            low = n.lower()
+            if "/skip/skip_" in low and low.endswith(".txt"):
+                (skip_dir / Path(n).name).write_bytes(zf.read(n))
+                skip_cnt += 1
 
-    log(f"Salvo victory-rx580.exe ({len(exe_bytes) / (1024 * 1024):.1f} MiB) + D3D12Core.dll!")
+    from core import _RX580_CLI_CACHE, build_rx580_skip_file
+    _RX580_CLI_CACHE.pop(str(dst), None)
+    build_rx580_skip_file(LauncherConfig(rx580_exe=str(dst)))
+
+    log(f"Salvo victory-rx580.exe ({len(exe_bytes) / (1024 * 1024):.1f} MiB) + D3D12Core.dll + {skip_cnt} listas skip RX 580!")
     return (True, f"Runtime AMD RX 580 ({tag}) baixado e pronto!")
+
+
+def ensure_rx580_skip_lists(cfg: LauncherConfig) -> Optional[Path]:
+    """If an RX 580 user already downloaded `victory-rx580.exe` before skip lists were extracted,
+    fetches the 6 small official skip_*.txt files from bymsec/victory-rx580 automatically (< 10 KB total)."""
+    from core import RX580_DEFAULT_SKIP_GROUPS, build_rx580_skip_file
+
+    skip_dir = Path(cfg.rx580_exe).parent / "skip"
+    if not (skip_dir / "skip_killfx.txt").exists():
+        skip_dir.mkdir(parents=True, exist_ok=True)
+        base_url = "https://raw.githubusercontent.com/bymsec/victory-rx580/simo-rx580/rx580/skip"
+        for grp in RX580_DEFAULT_SKIP_GROUPS:
+            fp = skip_dir / f"skip_{grp}.txt"
+            if fp.exists():
+                continue
+            try:
+                fp.write_bytes(_download_bytes(f"{base_url}/skip_{grp}.txt", timeout=10))
+            except Exception:
+                pass
+    return build_rx580_skip_file(cfg)
 
 
 def _install_runtime_rx580(cfg: LauncherConfig, log: Callable[[str], None], cf: int) -> Tuple[bool, str]:

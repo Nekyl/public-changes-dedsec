@@ -125,6 +125,48 @@ DEFAULT_SKIP_FILE = _first_existing(
 CONFIG_PATH = Path(__file__).resolve().parent / "launcher-v2-config.json"
 
 RX580_DEFAULT_PATCH = "0x28d0d60=31c0c3:ffc9f7c1f7ffffff0f94c0c3"
+# Verified quality & sun-shadow memory patches from bymsec/victory-rx580/rx580/run_rx580.ps1
+# (in-memory only, applied strictly where expected bytes match — prevents RX 580 8 GB stalls after loading screen)
+RX580_QUALITY_PATCHES: Tuple[str, ...] = (
+    "0x1c9bea0=31c085c9b980000000c605c48b8b0601909090c4e279f7c9890582578b0683c007890d61578b0689055f578b06c3:31c085c9b980000000c605c48b8b06010f9fc0c4e279f7c9890582578b0683c007890d61578b0689055f578b06c3",
+    "0x224360a=b8cdcc4c3d8905ebabf107c5f96ec090:c5fa1086d4000000c5fa1105e6abf107",
+    "0x2243651=c705f161600400006040909090909090:c5fa10860c010000c5fa1105eb616004",
+    "0x2243720=c70526d1d9060000c03f909090:c5fa108684010000e813bcca03",
+    "0x1df504d=c5f81105af913608:c5f81105ab913608",
+    "0x22436ff=31c990909090:8b8e78010000",
+    "0x2243715=31c990909090:8b8e78010000",
+    "0x22436e9=31c990909090:8a8e7c010000",
+    "0x224370a=31c990909090:8b8e80010000",
+    "0x2243738=31c931d29090909090909090:8b8e800000008b96b8000000",
+    "0x224375c=31c990909090:8b8e6c010000",
+    "0x2243751=31c990909090:8b8ea8000000",
+    "0x22436c7=31c990909090:8b8e94010000",
+    "0x22436d5=31c990909090:8b8e90010000",
+    "0x2243602=31c990:8b4e74",
+    "0x5702764=39c09090:83797400",
+    "0x5b830cf=b80001000090894604b89000000090894608:8b87a00100008946048b87a4010000894608",
+    "0x5b83101=31c990909090:8b8fbc010000",
+    "0x2243767=31c931d29090909090:8b4e608b96d0000000",
+    "0x224361f=31c931d29090909090:8b4e708b9628010000",
+    "0x2243639=31c090909090:8b86b0000000",
+    "0x1a66060=41b90100000090:448b8f8c010000",
+    "0x45f48b=9090909090909090:c5fa5f05457ab605",
+)
+RX580_NO_SUN_SHADOW_PATCHES: Tuple[str, ...] = (
+    "0x5705b63=c705cb72dd0200000000:c705cb72dd0204000000",
+    "0x97dc50=b90000000083f800:b90400000083f804",
+    "0xcc146b=c70000004842:c7003d8d3043",
+    "0x1ce8bb7=be0002000083fa03eb0d:be0004000083fa03770d",
+    "0x5ad0b19=31c090909090:8b805c010000",
+    "0x22436f4=31c990909090:8b8e54010000",
+    "0x5ad0a73=31c990909090:8a8e50010000",
+    "0x5ad0a87=31c990909090:8a8659010000",
+    "0x5ad0a66=c5f857c090909090:c5fa1086bc000000",
+    "0x5ad09fd=c5f857c090909090:c5fa1086c4010000",
+    "0xcc1a8c=31c990:8b4868",
+    "0x2243775=31c99090909090:837e68030f9dc1",
+)
+RX580_DEFAULT_SKIP_GROUPS: Tuple[str, ...] = ("bvhskin", "sptrace", "sprays", "spfilter", "spinject", "killfx")
 
 ENGINE_META: Dict[str, Dict[str, object]] = {
     "nvidia": {
@@ -260,22 +302,52 @@ class LauncherConfig:
     amd_cache_dir: str = str(DEFAULT_AMD_CACHE_DIR)
     rx580_cache_dir: str = str(DEFAULT_RX580_CACHE_DIR)
     stream_cache_dir: str = str(DEFAULT_STREAM_CACHE_DIR)
-    # NVIDIA / Shared options
+    # NVIDIA / Shared image & display options (AconteseNvidia-inspired clean controls)
     dlss_mode: str = "performance"
     dlss_preset: str = "k"
-    framegen: str = "off"
+    framegen: str = "off"  # "off" | "fsr" | "dlss"
+    framegen_mult: int = 2  # 2..6 (RTX 40: 2x, RTX 50: up to 6x)
     console: str = "series-s"
-    fps_max: str = "60"
+    series_x_res: str = "1440"  # "1440" | "1080to1440" | "4k"
+    fps_max: str = "60"  # "0" (unlimited) | "30" | "60" | "120"
+    vram_mode: str = "auto"  # "auto" | "6gb" | "8gb" | "12gb"
+    texture_room_pct: str = "auto"  # "auto" | "70" | "80" | "86" | "90" | "92"
+    # Screen & input options
+    fullscreen: bool = False
+    fps_line: bool = True
     hud_panel: bool = True
     shader_banner: bool = True
-    vram_mode: str = "auto"  # "auto" | "6gb" | "8gb" | "12gb"
+    mouse_capture: bool = False
+    ime_english: bool = False
+    # Lighting & effects options
+    ambient: str = "0.8"  # "0.8" | "1.0" | "0.6" | "0.5" | "off"
+    ambient_specular: bool = False
+    ambient_air: str = "1.5"  # "1.5" | "1.0" | "2.0" | "off"
+    water_light: bool = False
+    bvh_builder: bool = False
+    early_depth: bool = True
+    leave_out_mode: str = "perf"  # "perf" (@skip file) | "basic" (heat/defrag) | "off"
+    # Engine submission & CPU tuning options (from AconteseNvidia v0.2.4 + v19)
+    fast_cores: bool = True
+    placed_order: bool = True
+    send_turbo_pack: bool = True  # LAND_ASIDE + PRELUDE_AHEAD + LIST_CLOSED_POOL + COPY_BESIDE + FAULT_UNLOCKED
+    relay_stage: str = "2"  # "2" | "1" | "0"
+    card_steps_stage: str = "2"  # "2" | "1" | "0"
+    indirect_batch_stage: str = "2"  # "2" | "1" | "0"
+    wc_no_back: bool = True
+    soft_views: bool = True
+    d3d12_background: bool = False
+    port_constants_mode: str = "auto"  # "auto" | "on" | "off"
     # AMD RDNA2+ options
     amd_vram_safe: bool = False
     # AMD RX 580 / No-Mesh-Shader options
     rx580_fsr: str = "ultra-performance"
+    rx580_output: str = "1280x720"  # "1280x720" | "1600x900" | "1920x1080"
     rx580_mip_drop: int = 2
     rx580_audio_off: bool = True
     rx580_force_fallback: bool = True
+    rx580_quality_cut: bool = True
+    rx580_sun_shadow: bool = False
     # Memory cleaner (40s default) & warm workers
     mem_clean_enabled: bool = True
     mem_clean_interval_s: int = 40
@@ -339,6 +411,7 @@ class LauncherConfig:
             cfg.warm_jobs = max(1, min(12, int(cfg.warm_jobs)))
             cfg.shader_jobs = max(1, min(16, int(cfg.shader_jobs)))
             cfg.rx580_mip_drop = max(0, min(3, int(cfg.rx580_mip_drop)))
+            cfg.framegen_mult = max(2, min(6, int(cfg.framegen_mult)))
             # Auto-repair if user accidentally picked game_scarlett_master.exe as the emulator .exe!
             repaired = False
             for attr, fallback_exe in (
@@ -377,6 +450,25 @@ def effective_vram_tier(cfg: LauncherConfig, detected_vram_gib: float = 0.0) -> 
     return "12gb"
 
 
+def build_rx580_skip_file(cfg: LauncherConfig) -> Optional[Path]:
+    """Combines the tested RX 580 skip lists (`bvhskin`, `sptrace`, `sprays`, `spfilter`, `spinject`, `killfx`)
+    into `active-skip.txt` so `simo-rx580` does NOT freeze after the Jason loading screen."""
+    skip_dir = Path(cfg.rx580_exe).parent / "skip"
+    if not skip_dir.exists():
+        return None
+    lines: List[str] = []
+    for grp in RX580_DEFAULT_SKIP_GROUPS:
+        fp = skip_dir / f"skip_{grp}.txt"
+        if fp.exists():
+            lines.append("%0")
+            lines.extend(ln.strip() for ln in fp.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip())
+    if not lines:
+        return None
+    out = skip_dir / "active-skip.txt"
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return out
+
+
 def build_victory_env(
     cfg: LauncherConfig,
     base_env: Optional[Dict[str, str]] = None,
@@ -403,7 +495,15 @@ def build_victory_env(
         env["VICTORY_ADAPTER"] = detected_gpu_name
 
     if cfg.engine == "amd_rx580":
-        # Verified bymsec/victory-rx580 (v0.2.0 simo-rx580 + rx580-main-fps) profile (RX 580 / Polaris / RDNA1 / GTX 10)
+        # Verified bymsec/victory-rx580 (simo-rx580 v0.2.0 + rx580/run_rx580.ps1) profile:
+        # THIN=1 + 8 GB residency/texture overflow + skip_rt/killfx prevents post-Jason loading freeze!
+        rx_out = cfg.rx580_output if cfg.rx580_output in ("1280x720", "1600x900", "1920x1080") else "1280x720"
+        patches = [RX580_DEFAULT_PATCH]
+        if cfg.rx580_quality_cut:
+            patches.extend(RX580_QUALITY_PATCHES)
+            if not cfg.rx580_sun_shadow:
+                patches.extend(RX580_NO_SUN_SHADOW_PATCHES)
+
         env.update(
             {
                 "VICTORY_GAME_DIR": cfg.game_dir,
@@ -423,37 +523,77 @@ def build_victory_env(
                 "VICTORY_ROOT_VIEW_LENIENT": "1",
                 "VICTORY_INDIRECT_REST": "0",
                 "VICTORY_SHOW_AFTER": "1",
-                "VICTORY_OUTPUT": "1280x720",
-                "VICTORY_WINDOW_MAX": "1280x720",
-                "VICTORY_SWAPCHAIN_MAX": "1280x720",
+                "VICTORY_OUTPUT": rx_out,
+                "VICTORY_WINDOW_MAX": rx_out,
+                "VICTORY_SWAPCHAIN_MAX": rx_out,
+                "VICTORY_UPSCALER": "6",
+                "VICTORY_AMBIENT": "0.6" if cfg.ambient == "0.8" else ("" if cfg.ambient == "off" else cfg.ambient),
+                "VICTORY_PANEL": "1" if cfg.hud_panel else "0",
+                "VICTORY_FPS_LINE": "1" if cfg.fps_line else "0",
+                "VICTORY_PROCESS_PRIORITY": "normal",
+                # Exact tested 8 GB RX 580 residency & texture pool (prevents freeze after Jason loading screen)
                 "VICTORY_RESIDENCY": "1",
                 "VICTORY_RESIDENCY_LIMITED": "1",
+                "VICTORY_LEVELS_ON_DEMAND": "0",
                 "VICTORY_TEXTURE_POOL": "1",
                 "VICTORY_POOL_BLOCK_MB": "16",
+                "VICTORY_POOL_SPARE_BLOCKS": "4",
+                "VICTORY_POOL_STAGING_BLOCKS": "2",
+                "VICTORY_RIPE_BLOCKS": "2",
+                "VICTORY_TEXTURE_KEEP": "2",
+                "VICTORY_TEXTURE_OVERFLOW_L0": "1",
                 "VICTORY_L0_MAX_MB": "4096",
-                "VICTORY_RELAY": "2",
-                "VICTORY_CARD_STEPS": "2",
+                "VICTORY_CARD_ROOM_FOR_TARGETS_MB": "384",
+                "VICTORY_CARD_ROOM_FOR_BUFFERS": "0",
+                "VICTORY_CARD_BUFFERS_MIN_MB": "1",
+                "VICTORY_BAKE_TEXTURES_MS": "8000",
+                "VICTORY_TEXTURE_NO_WAIT": "1",
+                # Submission & multi-threaded recording (THIN=1 prevents main-thread 'Not Responding'!)
+                "VICTORY_RELAY": cfg.relay_stage,
+                "VICTORY_RELAY_COPY": "1",
+                "VICTORY_CARD_STEPS": cfg.card_steps_stage,
                 "VICTORY_FILL_TITLE": "1",
+                "VICTORY_WIDE_BACK": "1",
+                "VICTORY_CARD_REHASH_RUNS": "1",
+                "VICTORY_JOIN_COPIES": "1",
+                "VICTORY_INDIRECT_WINDOW": "1",
+                "VICTORY_INDIRECT_BATCH": cfg.indirect_batch_stage,
+                "VICTORY_PLACED_ORDER": "1" if cfg.placed_order else "0",
+                "VICTORY_PLACED_CUT": "1",
+                "VICTORY_JOIN_PARTS": "16",
+                "VICTORY_CARD_AWAKE": "0",
+                "VICTORY_MAP_THREADS": "1",
                 "VICTORY_TITLE_HIGHEST": "-1",
+                "VICTORY_THIN": "1",
+                "VICTORY_THIN_THREADS": "4",
+                "VICTORY_LAND_THREADS": "2",
                 "VICTORY_SPARE_LISTS": "256",
                 "VICTORY_ALLOCATOR_RENEW_EVERY": "64",
-                "VICTORY_THIN": "0",
                 "VICTORY_FRAME_GEN": "0",
                 "VICTORY_PIPELINE_BOOK": "1",
                 "VICTORY_OVERLAY": "hidden",
-                "VICTORY_PATCH": RX580_DEFAULT_PATCH,
+                "VICTORY_PATCH": ",".join(patches),
                 "VICTORY_LOG": "warn",
             }
         )
+        if cfg.fullscreen:
+            env["VICTORY_FULLSCREEN"] = "1"
+        if cfg.mouse_capture:
+            env["VICTORY_MOUSE_CAPTURE"] = "1"
+        if cfg.ime_english:
+            env["VICTORY_IME_ENGLISH"] = "1"
         if cfg.rx580_audio_off:
             env["VICTORY_AUDIO"] = "off"
+        skip_file = build_rx580_skip_file(cfg)
+        if skip_file is not None:
+            env["VICTORY_SKIP_FILE"] = str(skip_file)
         ffx_dir = resolve_fidelityfx_dir(cfg)
-        if cfg.rx580_fsr != "off" and (ffx_dir / "amd_fidelityfx_loader_dx12.dll").exists():
+        if cfg.rx580_fsr != "off" and ((ffx_dir / "amd_fidelityfx_loader_dx12.dll").exists() or (ffx_dir / "amd_fidelityfx_upscaler_dx12.dll").exists()):
             env["VICTORY_FSR"] = cfg.rx580_fsr
             env["VICTORY_FIDELITYFX_DIR"] = str(ffx_dir)
         return env
 
-    # Shared v19-PGO / VIctory-NVIDIA base for NVIDIA RTX and AMD RDNA2+ (RX 6000 / 7000 / 9000)
+    # Shared v19-PGO / VIctory-NVIDIA / AconteseNvidia base for NVIDIA RTX and AMD RDNA2+ (RX 6000 / 7000 / 9000)
     skip_posix = str(DEFAULT_SKIP_FILE).replace("\\", "/")
     is_amd = cfg.engine == "amd_rdna"
     sl_dir = resolve_streamline_dir(cfg)
@@ -474,6 +614,24 @@ def build_victory_env(
     tex_max = "512" if vram_tier == "6gb" else ("2048" if high_end_pc else "1024")
     thin_threads = "8" if high_end_cpu else "4"
     wide_threads = "6" if high_end_cpu else "4"
+    under_threads = "6" if high_end_cpu else "4"
+    land_threads = "4" if high_end_cpu else "2"
+
+    dlss_active = (not is_amd) and (cfg.dlss_mode != "off") and has_sl
+    dlss_fg_on = (cfg.framegen == "dlss") and dlss_active
+    fsr_fg_on = (cfg.framegen == "fsr") and has_ffx
+
+    if cfg.port_constants_mode == "on":
+        port_const = "1"
+    elif cfg.port_constants_mode == "off":
+        port_const = "0"
+    else:
+        port_const = "1" if is_amd else "0"
+
+    if cfg.texture_room_pct in ("70", "80", "86", "90", "92"):
+        tex_room = cfg.texture_room_pct
+    else:
+        tex_room = "80" if (dlss_fg_on or fsr_fg_on) else "86"
 
     env.update(
         {
@@ -486,22 +644,22 @@ def build_victory_env(
             "VICTORY_DSTORAGE_CACHE_VERIFY": "0",
             "VICTORY_DSTORAGE_IO_CONCURRENCY": "4",
             "VICTORY_DSTORAGE_ELEVATOR": "1",
-            "VICTORY_DLSS": "0" if (is_amd or cfg.dlss_mode == "off" or not has_sl) else "1",
+            "VICTORY_DLSS": "1" if dlss_active else "0",
             "VICTORY_DLSS_MODE": "performance" if cfg.dlss_mode == "off" else cfg.dlss_mode,
-            "VICTORY_FRAMEGEN": "1" if (cfg.framegen == "dlss" and not is_amd and has_sl) else "0",
-            "VICTORY_FSR_FRAMEGEN": "1" if (cfg.framegen == "fsr" and has_ffx) else "0",
+            "VICTORY_FRAMEGEN": "1" if dlss_fg_on else "0",
+            "VICTORY_FRAMEGEN_X": str(max(2, min(6, int(cfg.framegen_mult)))) if dlss_fg_on else "0",
+            "VICTORY_FSR_FRAMEGEN": "1" if fsr_fg_on else "0",
             "VICTORY_FPS_MAX": str(cfg.fps_max),
             "VICTORY_MAX_ANISO": "4",
             "VICTORY_LOG": "warn",
             "VICTORY_PANEL": "1" if cfg.hud_panel else "0",
+            "VICTORY_FPS_LINE": "1" if cfg.fps_line else "0",
             "VICTORY_SHADER_BANNER": "1" if cfg.shader_banner else "0",
             "VICTORY_ADVISOR_FIRST": "0",
             "VICTORY_CARD_METER": "0",
-            "VICTORY_AMBIENT": "0.8",
-            "VICTORY_AMBIENT_AIR": "1",
             "VICTORY_BVH_MISS": "1",
             "VICTORY_NAN_SCRUB": "1",
-            "VICTORY_EARLY_DEPTH": "1",
+            "VICTORY_EARLY_DEPTH": "1" if cfg.early_depth else "0",
             "VICTORY_SAMPLED_MARKS": "1",
             "VICTORY_CARD_CPU_LAZY": "1",
             "VICTORY_CARD_CPU_HEAP": "1",
@@ -516,43 +674,47 @@ def build_victory_env(
             "VICTORY_SEND_BAR": "0",
             "VICTORY_WINDOW_GROW": "0",
             "VICTORY_TEXTURE_MAX": tex_max,
+            "VICTORY_TEXTURE_ROOM_PERCENT": tex_room,
             "VICTORY_KEEP_FREED": "1" if high_ram else "0",
             "VICTORY_SPARE_SCALE": "0" if high_ram else "1",
             "VICTORY_PROCESS_MEMORY": "0",
             "VICTORY_ALLOCATOR_TRIM": "1",
             "VICTORY_BUDGET_PACK": "1",
             "VICTORY_PIPELINE_BOOK": "1",
-            # Ampere 3 MB L2 prefers PORT_CONSTANTS=0; RDNA2/3/4 Infinity Cache benefits from PORT_CONSTANTS=1
-            "VICTORY_PORT_CONSTANTS": "1" if is_amd else "0",
+            "VICTORY_PORT_CONSTANTS": port_const,
             "VICTORY_NEW_BATCH": "0",
             "VICTORY_FLUSH_SIFT": "1",
             "VICTORY_FRONT_SIFT": "1",
             "VICTORY_THIN": "1",
             "VICTORY_THIN_THREADS": thin_threads,
+            "VICTORY_UNDER_THREADS": under_threads,
+            "VICTORY_LAND_THREADS": land_threads,
             "VICTORY_ASK_EARLY": "2",
             "VICTORY_RECHECK_SOON": "0",
             "VICTORY_INDIRECT_MERGE": "1",
             "VICTORY_JOIN_PARTS": "8" if high_end_cpu else "16",
             "VICTORY_JOIN_LISTS": "96",
-            "VICTORY_RELAY": "2",
+            "VICTORY_RELAY": cfg.relay_stage,
             "VICTORY_RELAY_COPY": "1",
             "VICTORY_WIDE_BACK": "1",
             "VICTORY_WIDE_THREADS": wide_threads,
             "VICTORY_CARD_REHASH_RUNS": "1",
             "VICTORY_JOIN_COPIES": "1",
-            "VICTORY_CARD_STEPS": "2",
+            "VICTORY_CARD_STEPS": cfg.card_steps_stage,
             "VICTORY_INDIRECT_WINDOW": "1",
-            "VICTORY_INDIRECT_BATCH": "2",
+            "VICTORY_INDIRECT_BATCH": cfg.indirect_batch_stage,
             "VICTORY_UPLOAD_AHEAD": "1",
             "VICTORY_SHOW_AFTER": "1",
             "VICTORY_MAP_THREADS": "1",
             "VICTORY_TEXSPK_PASS_MS": "8",
             "VICTORY_PASSES_HOT": "1",
-            # Above-normal helper priority prevents Intel hybrid E-core starvation (e.g. i9-14900K)
+            # AconteseNvidia v0.2.4 performance controls (P-cores, placed order, unlocked fault, side copies)
+            "VICTORY_FAST_CORES": "1" if cfg.fast_cores else "0",
+            "VICTORY_PLACED_ORDER": "1" if cfg.placed_order else "0",
+            "VICTORY_D3D12_BACKGROUND": "1" if cfg.d3d12_background else "0",
             "VICTORY_HELPER_PRIORITY": "1" if high_end_cpu else "0",
-            "VICTORY_WC_NO_BACK": "1",
+            "VICTORY_WC_NO_BACK": "1" if cfg.wc_no_back else "0",
             "VICTORY_WC_NO_BACK_MIN_KB": "1024",
-            "VICTORY_SOFT_VIEWS": "copies",
             "VICTORY_TEXTURE_POOL": "1",
             "VICTORY_RIPE_BLOCKS": "0",
             "VICTORY_TEXTURE_NO_WAIT": "1",
@@ -587,8 +749,54 @@ def build_victory_env(
         }
     )
 
-    if DEFAULT_SKIP_FILE.exists():
+    if cfg.send_turbo_pack:
+        env.update(
+            {
+                "VICTORY_LAND_ASIDE": "1",
+                "VICTORY_PRELUDE_AHEAD": "1",
+                "VICTORY_LIST_CLOSED_POOL": "1",
+                "VICTORY_FAULT_UNLOCKED": "1",
+                "VICTORY_COPY_BESIDE": "1",
+                "VICTORY_STORE_BESIDE": "1",
+            }
+        )
+    if cfg.soft_views:
+        env["VICTORY_SOFT_VIEWS"] = "copies"
+    if cfg.fullscreen:
+        env["VICTORY_FULLSCREEN"] = "1"
+    if cfg.mouse_capture:
+        env["VICTORY_MOUSE_CAPTURE"] = "1"
+    if cfg.ime_english:
+        env["VICTORY_IME_ENGLISH"] = "1"
+    if cfg.ambient != "off":
+        env["VICTORY_AMBIENT"] = cfg.ambient
+    if cfg.ambient_specular:
+        env["VICTORY_AMBIENT_SPECULAR"] = "1"
+    if cfg.ambient_air != "off":
+        env["VICTORY_AMBIENT_AIR"] = cfg.ambient_air
+    if cfg.water_light:
+        env["VICTORY_WATER_LIGHT"] = "1"
+    if cfg.bvh_builder:
+        env["VICTORY_BVH_BUILDER"] = "1"
+
+    try:
+        fps_num = int(cfg.fps_max)
+        if 1 <= fps_num <= 1000:
+            env["VICTORY_FRAME_INTERVAL_US"] = str(round(1_000_000.0 / fps_num))
+    except ValueError:
+        pass
+
+    if cfg.console == "series-x":
+        if cfg.series_x_res == "1440":
+            env["VICTORY_NATIVE_1440P"] = "1"
+        elif cfg.series_x_res == "1080to1440":
+            env["VICTORY_RENDER_1080P"] = "1"
+
+    if cfg.leave_out_mode == "perf" and DEFAULT_SKIP_FILE.exists():
         env["VICTORY_LEAVE_OUT"] = f"@{skip_posix}"
+    elif cfg.leave_out_mode in ("perf", "basic"):
+        env["VICTORY_LEAVE_OUT"] = "02384a60fda6f2d0,731a39171b568298"
+
     if has_sl:
         env["VICTORY_STREAMLINE_DIR"] = str(sl_dir)
     if vram_tier == "6gb" or (is_amd and cfg.amd_vram_safe):
